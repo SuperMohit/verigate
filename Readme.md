@@ -884,35 +884,9 @@ Claude uses its `Read`, `Write`, and `Bash` tools to read artifact files, write 
 
 Task files are preserved in `<output>/tasks/` after the run for inspection and debugging.
 
-## Repository layout
 
-```
-crates/
-  core/         — domain primitives, canonical graph model, artifact schemas, registry types
-  engine/       — DAG planner, gate framework, run store, HITL queue, discovery, agents
-  graph-store/  — Neo4j projection layer for the workflow graph
-  cli/          — all CLI commands and the ratatui TUI
-examples/
-  sample_pipeline.json   — six-phase pipeline covering all gate types
-  fixture_project/       — minimal Python fixture used in unit tests
-docs/
-  adr/          — architecture decision records (ADR-001 through ADR-012)
-  execution/    — implementation notes for the executor, CLI, and discovery
-  verification/ — gate framework, completeness, parity, information bounds
-  ...
-```
 
-## Documentation
 
-Architecture decisions and implementation notes live under [`docs/`](docs/README.md).
-
-Key ADRs:
-
-- [ADR-002](docs/adr/002-run-storage.md) — SQLite for run state
-- [ADR-006](docs/adr/006-failure-handling.md) — gate result disposition and failure policy
-- [ADR-009](docs/adr/009-sdk-task-runner.md) — tool-enabled Claude sessions
-- [ADR-010](docs/adr/010-task-file-pattern.md) — task-file pattern and prompt size budget
-- [ADR-012](docs/adr/012-tui.md) — terminal UI design
 
 ## Development
 

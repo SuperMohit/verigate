@@ -1,0 +1,105 @@
+<svg width="100%" viewBox="0 0 680 750" xmlns="http://www.w3.org/2000/svg" style="font-family: system-ui, sans-serif;">
+<defs>
+<marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker>
+</defs>
+
+<text x="340" y="22" text-anchor="middle" font-size="14" font-weight="500" fill="#444441">Bidirectional tracing — forward prevents hallucination, reverse prevents omission</text>
+
+<!-- Forward trace header -->
+<rect x="40" y="44" width="280" height="32" rx="6" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
+<text x="180" y="64" text-anchor="middle" font-size="13" font-weight="500" fill="#085041">Forward trace (→)</text>
+
+<!-- Reverse trace header -->
+<rect x="360" y="44" width="280" height="32" rx="6" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
+<text x="500" y="64" text-anchor="middle" font-size="13" font-weight="500" fill="#3C3489">Reverse trace (←)</text>
+
+<!-- Forward explanation -->
+<text x="180" y="100" text-anchor="middle" font-size="12" fill="#5F5E5A">Every Go entity traces back</text>
+<text x="180" y="116" text-anchor="middle" font-size="12" fill="#5F5E5A">to a Python source</text>
+<text x="180" y="138" text-anchor="middle" font-size="12" font-weight="500" fill="#085041">Prevents: fabrication</text>
+
+<!-- Reverse explanation -->
+<text x="500" y="100" text-anchor="middle" font-size="12" fill="#5F5E5A">Every Python entity traces forward</text>
+<text x="500" y="116" text-anchor="middle" font-size="12" fill="#5F5E5A">to a Go output</text>
+<text x="500" y="138" text-anchor="middle" font-size="12" font-weight="500" fill="#3C3489">Prevents: omission</text>
+
+<!-- Divider -->
+<line x1="40" y1="160" x2="640" y2="160" stroke="#D3D1C7" stroke-width="0.5"/>
+
+<!-- 6 Levels header -->
+<text x="340" y="185" text-anchor="middle" font-size="14" font-weight="500" fill="#444441">Six levels of reverse tracing</text>
+
+<!-- Level 1 -->
+<rect x="60" y="205" width="560" height="52" rx="8" fill="none" stroke="#D3D1C7" stroke-width="0.5"/>
+<rect x="60" y="205" width="80" height="52" rx="8" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
+<text x="100" y="225" text-anchor="middle" font-size="11" font-weight="500" fill="#085041">Level 1</text>
+<text x="100" y="243" text-anchor="middle" font-size="11" fill="#085041">Module</text>
+<text x="160" y="225" font-size="12" fill="#444441">Every Python file → a Go package</text>
+<text x="160" y="243" font-size="11" fill="#888780">Check: set(py_modules) ⊆ domain(module_mapping)</text>
+
+<!-- Level 2 -->
+<rect x="60" y="268" width="560" height="52" rx="8" fill="none" stroke="#D3D1C7" stroke-width="0.5"/>
+<rect x="60" y="268" width="80" height="52" rx="8" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
+<text x="100" y="288" text-anchor="middle" font-size="11" font-weight="500" fill="#085041">Level 2</text>
+<text x="100" y="306" text-anchor="middle" font-size="11" fill="#085041">Type</text>
+<text x="160" y="288" font-size="12" fill="#444441">Every Python class → Go struct(s)</text>
+<text x="160" y="306" font-size="11" fill="#888780">One-to-many ok (decomposition), one-to-zero is a failure</text>
+
+<!-- Level 3 -->
+<rect x="60" y="331" width="560" height="52" rx="8" fill="none" stroke="#D3D1C7" stroke-width="0.5"/>
+<rect x="60" y="331" width="80" height="52" rx="8" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
+<text x="100" y="351" text-anchor="middle" font-size="11" font-weight="500" fill="#085041">Level 3</text>
+<text x="100" y="369" text-anchor="middle" font-size="11" fill="#085041">Function</text>
+<text x="160" y="351" font-size="12" fill="#444441">Every public function → Go function</text>
+<text x="160" y="369" font-size="11" fill="#888780">Check: set(py_public_funcs) ⊆ domain(func_mapping)</text>
+
+<!-- Level 4 -->
+<rect x="60" y="394" width="560" height="52" rx="8" fill="none" stroke="#D3D1C7" stroke-width="0.5"/>
+<rect x="60" y="394" width="80" height="52" rx="8" fill="#FAEEDA" stroke="#854F0B" stroke-width="0.5"/>
+<text x="100" y="414" text-anchor="middle" font-size="11" font-weight="500" fill="#633806">Level 4</text>
+<text x="100" y="432" text-anchor="middle" font-size="11" fill="#633806">Endpoint</text>
+<text x="160" y="414" font-size="12" fill="#444441">Every route, CLI cmd, task → exact Go counterpart</text>
+<text x="160" y="432" font-size="11" fill="#888780">Bijective: set(py_endpoints) == set(go_endpoints)</text>
+
+<!-- Level 5 -->
+<rect x="60" y="457" width="560" height="52" rx="8" fill="none" stroke="#D3D1C7" stroke-width="0.5"/>
+<rect x="60" y="457" width="80" height="52" rx="8" fill="#FAECE7" stroke="#993C1D" stroke-width="0.5"/>
+<text x="100" y="477" text-anchor="middle" font-size="11" font-weight="500" fill="#712B13">Level 5</text>
+<text x="100" y="495" text-anchor="middle" font-size="11" fill="#712B13">Branch</text>
+<text x="160" y="477" font-size="12" fill="#444441">Every if/except/edge case → Go branch</text>
+<text x="160" y="495" font-size="11" fill="#888780">CFG comparison with normalized conditions via type mapping</text>
+
+<!-- Level 6 -->
+<rect x="60" y="520" width="560" height="52" rx="8" fill="none" stroke="#D3D1C7" stroke-width="0.5"/>
+<rect x="60" y="520" width="80" height="52" rx="8" fill="#FCEBEB" stroke="#A32D2D" stroke-width="0.5"/>
+<text x="100" y="540" text-anchor="middle" font-size="11" font-weight="500" fill="#791F1F">Level 6</text>
+<text x="100" y="558" text-anchor="middle" font-size="11" fill="#791F1F">Side effect</text>
+<text x="160" y="540" font-size="12" fill="#444441">Every notification, analytics, log call → Go call</text>
+<text x="160" y="558" font-size="11" fill="#888780">Side effects are the most commonly dropped entities</text>
+
+<!-- Divider -->
+<line x1="40" y1="590" x2="640" y2="590" stroke="#D3D1C7" stroke-width="0.5"/>
+
+<!-- Dangerous categories -->
+<text x="340" y="615" text-anchor="middle" font-size="14" font-weight="500" fill="#444441">Elevated scrutiny categories (most commonly omitted)</text>
+
+<rect x="60" y="635" width="145" height="46" rx="6" fill="#FCEBEB" stroke="#A32D2D" stroke-width="0.5"/>
+<text x="132" y="653" text-anchor="middle" font-size="11" font-weight="500" fill="#791F1F">Background jobs</text>
+<text x="132" y="669" text-anchor="middle" font-size="10" fill="#A32D2D">celery, cron, signals</text>
+
+<rect x="220" y="635" width="145" height="46" rx="6" fill="#FCEBEB" stroke="#A32D2D" stroke-width="0.5"/>
+<text x="292" y="653" text-anchor="middle" font-size="11" font-weight="500" fill="#791F1F">Error handlers</text>
+<text x="292" y="669" text-anchor="middle" font-size="10" fill="#A32D2D">except, fallback, retry</text>
+
+<rect x="380" y="635" width="120" height="46" rx="6" fill="#FCEBEB" stroke="#A32D2D" stroke-width="0.5"/>
+<text x="440" y="653" text-anchor="middle" font-size="11" font-weight="500" fill="#791F1F">Middleware</text>
+<text x="440" y="669" text-anchor="middle" font-size="10" fill="#A32D2D">decorators, wrappers</text>
+
+<rect x="515" y="635" width="120" height="46" rx="6" fill="#FCEBEB" stroke="#A32D2D" stroke-width="0.5"/>
+<text x="575" y="653" text-anchor="middle" font-size="11" font-weight="500" fill="#791F1F">Implicit behavior</text>
+<text x="575" y="669" text-anchor="middle" font-size="10" fill="#A32D2D">__init__, __del__, etc.</text>
+
+<!-- Bottom note -->
+<rect x="60" y="700" width="560" height="34" rx="8" fill="#EAF3DE" stroke="#3B6D11" stroke-width="0.5"/>
+<text x="340" y="721" text-anchor="middle" font-size="12" font-weight="500" fill="#27500A">Rule: No entity may remain PENDING without explicit EXCLUDED justification</text>
+</svg>

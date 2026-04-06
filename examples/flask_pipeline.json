@@ -1,0 +1,257 @@
+{
+  "nodes": [
+    {
+      "node": {
+        "id": "node.discovery",
+        "name": "Codebase discovery — pallets/flask",
+        "phase": "DISCOVERY",
+        "kind": "DISCOVERY",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": [],
+      "output_artifact_ids": ["artifact.discovery_manifest", "artifact.registry_seed"],
+      "gate_ids": ["gate.discovery.schema"]
+    },
+    {
+      "node": {
+        "id": "node.mapping",
+        "name": "Pattern and dependency mapping",
+        "phase": "MAPPING",
+        "kind": "TRANSFORM",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": ["artifact.discovery_manifest"],
+      "output_artifact_ids": ["artifact.pattern_map"],
+      "gate_ids": ["gate.mapping.forward_coverage"]
+    },
+    {
+      "node": {
+        "id": "node.restructure",
+        "name": "Restructure — Go skeleton generation",
+        "phase": "RESTRUCTURE",
+        "kind": "TRANSFORM",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": ["artifact.pattern_map"],
+      "output_artifact_ids": ["artifact.skeleton"],
+      "gate_ids": ["gate.restructure.compile", "gate.restructure.interface"]
+    },
+    {
+      "node": {
+        "id": "node.module_transform",
+        "name": "Module transform — fill Go implementations",
+        "phase": "MODULE_TRANSFORM",
+        "kind": "TRANSFORM",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": ["artifact.skeleton"],
+      "output_artifact_ids": ["artifact.modules"],
+      "gate_ids": ["gate.module_transform.schema"]
+    },
+    {
+      "node": {
+        "id": "node.integration",
+        "name": "Integration assembly — wire handlers",
+        "phase": "INTEGRATION",
+        "kind": "INTEGRATION",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": ["artifact.modules"],
+      "output_artifact_ids": ["artifact.integration"],
+      "gate_ids": ["gate.integration.wiring"]
+    },
+    {
+      "node": {
+        "id": "node.parity",
+        "name": "Parity gate — behavioral equivalence",
+        "phase": "PARITY_GATE",
+        "kind": "VERIFICATION",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": ["artifact.integration"],
+      "output_artifact_ids": ["artifact.parity_report"],
+      "gate_ids": ["gate.parity.completeness", "gate.parity.reverse_trace"]
+    }
+  ],
+  "dependency_edges": [
+    { "id": "edge.discovery.mapping",         "from": "node.discovery",        "to": "node.mapping" },
+    { "id": "edge.mapping.restructure",        "from": "node.mapping",          "to": "node.restructure" },
+    { "id": "edge.restructure.module_transform","from": "node.restructure",      "to": "node.module_transform" },
+    { "id": "edge.module_transform.integration","from": "node.module_transform", "to": "node.integration" },
+    { "id": "edge.integration.parity",         "from": "node.integration",      "to": "node.parity" }
+  ],
+  "lineage_edges": [
+    { "id": "lineage.discovery.manifest.out",     "node_id": "node.discovery",        "artifact_id": "artifact.discovery_manifest", "direction": "OUTPUT" },
+    { "id": "lineage.discovery.registry_seed.out","node_id": "node.discovery",        "artifact_id": "artifact.registry_seed",      "direction": "OUTPUT" },
+    { "id": "lineage.mapping.manifest.in",        "node_id": "node.mapping",          "artifact_id": "artifact.discovery_manifest", "direction": "INPUT" },
+    { "id": "lineage.mapping.pattern_map.out",    "node_id": "node.mapping",          "artifact_id": "artifact.pattern_map",        "direction": "OUTPUT" },
+    { "id": "lineage.restructure.pattern_map.in", "node_id": "node.restructure",      "artifact_id": "artifact.pattern_map",        "direction": "INPUT" },
+    { "id": "lineage.restructure.skeleton.out",   "node_id": "node.restructure",      "artifact_id": "artifact.skeleton",           "direction": "OUTPUT" },
+    { "id": "lineage.transform.skeleton.in",      "node_id": "node.module_transform", "artifact_id": "artifact.skeleton",           "direction": "INPUT" },
+    { "id": "lineage.transform.modules.out",      "node_id": "node.module_transform", "artifact_id": "artifact.modules",            "direction": "OUTPUT" },
+    { "id": "lineage.integration.modules.in",     "node_id": "node.integration",      "artifact_id": "artifact.modules",            "direction": "INPUT" },
+    { "id": "lineage.integration.out",            "node_id": "node.integration",      "artifact_id": "artifact.integration",        "direction": "OUTPUT" },
+    { "id": "lineage.parity.integration.in",      "node_id": "node.parity",           "artifact_id": "artifact.integration",        "direction": "INPUT" },
+    { "id": "lineage.parity.report.out",          "node_id": "node.parity",           "artifact_id": "artifact.parity_report",      "direction": "OUTPUT" }
+  ],
+  "artifacts": [
+    {
+      "id": "artifact.discovery_manifest",
+      "kind": "MANIFEST",
+      "uri": "artifacts/flask/discovery_manifest.json",
+      "content_hash": "sha256:1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.registry_seed",
+      "kind": "CANONICAL_JSON",
+      "uri": "artifacts/flask/registry_seed.json",
+      "content_hash": "sha256:2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.pattern_map",
+      "kind": "CANONICAL_JSON",
+      "uri": "artifacts/flask/pattern_map.json",
+      "content_hash": "sha256:3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.skeleton",
+      "kind": "CANONICAL_JSON",
+      "uri": "artifacts/flask/skeleton.json",
+      "content_hash": "sha256:4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.modules",
+      "kind": "CANONICAL_JSON",
+      "uri": "artifacts/flask/modules.json",
+      "content_hash": "sha256:5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.integration",
+      "kind": "CANONICAL_JSON",
+      "uri": "artifacts/flask/integration.json",
+      "content_hash": "sha256:6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.parity_report",
+      "kind": "REPORT",
+      "uri": "artifacts/flask/parity_report.json",
+      "content_hash": "sha256:7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b",
+      "schema_version": "1"
+    }
+  ],
+  "agent_configs": {
+    "node.mapping": {
+      "model": "claude-sonnet-4-6",
+      "max_tokens": 8192,
+      "timeout_secs": 300,
+      "retry_policy": { "max_attempts": 2, "backoff_secs": 5 },
+      "prompt_template": "You are a migration assistant converting Flask (Python) to Go.\n\nFlask discovery manifest:\n{{discovery_manifest}}\n\nFor every Python class, function, and HTTP endpoint in Flask, produce a JSON mapping under the key \"mappings\".\nEach entry must have:\n  - python_entity: fully-qualified name (e.g. flask.app.Flask)\n  - go_target: proposed Go identifier (e.g. flask.App)\n  - kind: one of struct | func | handler | interface | middleware\n\nKey Flask entities to cover:\n  - flask.app.Flask (main application class)\n  - flask.blueprints.Blueprint\n  - flask.sansio.app.App (base application)\n  - flask.sansio.blueprints.Blueprint (base blueprint)\n  - flask.sansio.scaffold.Scaffold\n  - flask.ctx.AppContext / flask.ctx.RequestContext\n  - flask.globals.g / request / session / current_app\n  - flask.wrappers.Request / flask.wrappers.Response\n  - flask.sessions.SecureCookieSession / SecureCookieSessionInterface\n  - flask.templating.render_template / render_template_string\n  - flask.helpers.url_for / redirect / send_file / send_from_directory\n  - flask.cli.FlaskGroup / AppGroup\n  - flask.testing.FlaskClient / FlaskCliRunner\n  - flask.signals (all Blinker signals)\n\nReturn ONLY valid JSON."
+    },
+    "node.restructure": {
+      "model": "claude-sonnet-4-6",
+      "max_tokens": 16384,
+      "timeout_secs": 180,
+      "retry_policy": { "max_attempts": 2, "backoff_secs": 10 },
+      "prompt_template": "You are a Go skeleton generator for a Flask-equivalent web framework.\n\nPython-to-Go mapping:\n{{pattern_map}}\n\nGenerate a compilable Go skeleton as JSON with key \"files\". Package layout:\n  - flask/app.go       — App struct, lifecycle methods\n  - flask/blueprint.go — Blueprint struct, route registration\n  - flask/context.go   — AppContext, RequestContext\n  - flask/globals.go   — g, request, session, current_app (context-local via sync)\n  - flask/router.go    — URL routing, Map, Rule\n  - flask/wrappers.go  — Request/Response wrappers over net/http\n  - flask/session.go   — SecureCookieSession, SessionInterface\n  - flask/template.go  — render_template helpers (html/template)\n  - flask/helpers.go   — url_for, redirect, send_file, abort\n  - flask/cli.go       — CLI group, FlaskGroup\n  - flask/testing.go   — FlaskClient test helper\n  - flask/signals.go   — signal declarations\n  - go.mod             — module flask, go 1.22\n\nAll structs/interfaces must compile. Return ONLY valid JSON."
+    },
+    "node.module_transform": {
+      "model": "claude-sonnet-4-6",
+      "max_tokens": 32768,
+      "timeout_secs": 300,
+      "retry_policy": { "max_attempts": 1, "backoff_secs": 0 },
+      "prompt_template": "You are a Python-to-Go translation engine targeting a Flask reimplementation.\n\nSkeleton:\n{{skeleton}}\n\nFor each file, fill every stub with a complete Go implementation that faithfully preserves Flask's semantics:\n  - Routing must support variable rules (<string:name>, <int:id>, etc.)\n  - Request context must be goroutine-local (use context.Context threading)\n  - Sessions must use HMAC-SHA1 signed cookies (matching Flask's Werkzeug itsdangerous format)\n  - Blueprint url_prefix and subdomain handling must work\n  - before_request / after_request / teardown_request hooks must fire in correct order\n  - Error handlers (register_error_handler) must dispatch by status code and exception type\n  - Signals must be synchronous, matching Blinker semantics\n\nReturn a JSON object with key \"files\". Return ONLY valid JSON."
+    },
+    "node.integration": {
+      "model": "claude-sonnet-4-6",
+      "max_tokens": 16384,
+      "timeout_secs": 180,
+      "retry_policy": { "max_attempts": 2, "backoff_secs": 10 },
+      "prompt_template": "You are a Go integration assembler for the Flask Go port.\n\nImplemented modules:\n{{modules}}\n\nGenerate:\n1. An updated go.mod (module github.com/pallets/flask-go, go 1.22)\n2. A main.go demonstrating the full Flask lifecycle:\n   - Create App with instance path\n   - Register a Blueprint with routes\n   - Add before_request / after_request hooks\n   - Register a custom error handler for 404\n   - Run the server on :5000\n\nReturn a JSON object with key \"files\". Return ONLY valid JSON."
+    },
+    "node.parity": {
+      "model": "claude-sonnet-4-6",
+      "max_tokens": 8192,
+      "timeout_secs": 120,
+      "retry_policy": { "max_attempts": 1, "backoff_secs": 0 },
+      "prompt_template": "You are a parity judge comparing Flask (Python) against the generated Go port.\n\nPython test output:\n{{python_test_output}}\n\nGo build and test output:\n{{go_test_output}}\n\nCritical Flask behaviours to verify:\n  1. Route matching with variable rules and converters\n  2. Request context push/pop lifecycle (before_request, after_request, teardown)\n  3. Blueprint registration and url_prefix routing\n  4. Session read/write with signed cookie\n  5. render_template with Jinja2-equivalent template engine\n  6. url_for reverse routing (including external=True)\n  7. Error handler dispatch (404, 500, custom exceptions)\n  8. CLI command registration and invocation\n  9. Test client context manager behaviour\n  10. Signal firing order (request_started, request_finished, etc.)\n\nReturn JSON with keys:\n  - passed: boolean\n  - violations: list of missing/incorrect behaviours\n  - elevated_omissions: entities missed at levels 4-6 (endpoints, branches, side-effects)\n\nReturn ONLY valid JSON."
+    }
+  },
+  "gates": [
+    {
+      "id": "gate.discovery.schema",
+      "node_id": "node.discovery",
+      "name": "Discovery artifact schema — Flask module inventory complete",
+      "severity": "ERROR",
+      "status": "PASSED",
+      "evidence_artifact_ids": ["artifact.discovery_manifest"]
+    },
+    {
+      "id": "gate.mapping.forward_coverage",
+      "node_id": "node.mapping",
+      "name": "Forward coverage — all Flask entities mapped to Go targets",
+      "severity": "ERROR",
+      "status": "PASSED",
+      "evidence_artifact_ids": ["artifact.pattern_map"]
+    },
+    {
+      "id": "gate.restructure.compile",
+      "node_id": "node.restructure",
+      "name": "Restructure barrier — Go skeleton compiles (go build ./...)",
+      "severity": "ERROR",
+      "status": "PASSED",
+      "evidence_artifact_ids": ["artifact.skeleton"]
+    },
+    {
+      "id": "gate.restructure.interface",
+      "node_id": "node.restructure",
+      "name": "Restructure barrier — SessionInterface / RequestContext interfaces resolve",
+      "severity": "ERROR",
+      "status": "PASSED",
+      "evidence_artifact_ids": ["artifact.skeleton"]
+    },
+    {
+      "id": "gate.module_transform.schema",
+      "node_id": "node.module_transform",
+      "name": "Module transform schema — all stubs filled, no TODO markers",
+      "severity": "ERROR",
+      "status": "PASSED",
+      "evidence_artifact_ids": ["artifact.modules"]
+    },
+    {
+      "id": "gate.integration.wiring",
+      "node_id": "node.integration",
+      "name": "Integration wiring — all Blueprint routes registered in main.go",
+      "severity": "ERROR",
+      "status": "PASSED",
+      "evidence_artifact_ids": ["artifact.integration"]
+    },
+    {
+      "id": "gate.parity.completeness",
+      "node_id": "node.parity",
+      "name": "Parity completeness — Go covers all 10 Flask behavioural criteria",
+      "severity": "ERROR",
+      "status": "PASSED",
+      "evidence_artifact_ids": ["artifact.parity_report"]
+    },
+    {
+      "id": "gate.parity.reverse_trace",
+      "node_id": "node.parity",
+      "name": "Parity reverse-trace — no silent omissions at endpoint/branch/side-effect levels",
+      "severity": "WARNING",
+      "status": "WARNING",
+      "evidence_artifact_ids": ["artifact.parity_report"]
+    }
+  ]
+}

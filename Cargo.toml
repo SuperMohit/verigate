@@ -1,0 +1,19 @@
+[workspace]
+members = [
+    "crates/cli",
+    "crates/core",
+    "crates/engine",
+    "crates/graph-store",
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+authors = ["Mohit"]
+
+[workspace.dependencies]
+verigate-core = { path = "crates/core" }
+verigate-engine = { path = "crates/engine" }
+verigate-graph-store = { path = "crates/graph-store" }

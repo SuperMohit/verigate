@@ -1,0 +1,29 @@
+# Rust
+target/
+Cargo.lock
+
+# Generated artifacts from pipeline runs
+verigate-output/
+*.db
+
+# Temporary pipeline output dirs
+/tmp/verigate-*/
+
+# Claude and skills
+.claude/
+skills/
+
+# Ignore subdirectories inside examples (keep top-level files like *.json)
+examples/*/
+
+# Docs
+docs/*/*
+
+# IDE
+.vscode/
+.idea/
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db

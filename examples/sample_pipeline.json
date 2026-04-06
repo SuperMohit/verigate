@@ -1,0 +1,337 @@
+{
+  "nodes": [
+    {
+      "node": {
+        "id": "node.discovery",
+        "name": "Codebase discovery",
+        "phase": "DISCOVERY",
+        "kind": "DISCOVERY",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": [],
+      "output_artifact_ids": ["artifact.discovery_manifest", "artifact.registry_seed"],
+      "gate_ids": ["gate.discovery.schema"]
+    },
+    {
+      "node": {
+        "id": "node.mapping",
+        "name": "Pattern and dependency mapping",
+        "phase": "MAPPING",
+        "kind": "TRANSFORM",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": ["artifact.discovery_manifest"],
+      "output_artifact_ids": ["artifact.pattern_map"],
+      "gate_ids": ["gate.mapping.forward_coverage"]
+    },
+    {
+      "node": {
+        "id": "node.restructure",
+        "name": "Restructure — skeleton generation",
+        "phase": "RESTRUCTURE",
+        "kind": "TRANSFORM",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": ["artifact.pattern_map"],
+      "output_artifact_ids": ["artifact.skeleton"],
+      "gate_ids": ["gate.restructure.compile", "gate.restructure.interface"]
+    },
+    {
+      "node": {
+        "id": "node.module_transform",
+        "name": "Module transform",
+        "phase": "MODULE_TRANSFORM",
+        "kind": "TRANSFORM",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": ["artifact.skeleton"],
+      "output_artifact_ids": ["artifact.modules"],
+      "gate_ids": ["gate.module_transform.schema"]
+    },
+    {
+      "node": {
+        "id": "node.integration",
+        "name": "Integration assembly",
+        "phase": "INTEGRATION",
+        "kind": "INTEGRATION",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": ["artifact.modules"],
+      "output_artifact_ids": ["artifact.integration"],
+      "gate_ids": ["gate.integration.wiring"]
+    },
+    {
+      "node": {
+        "id": "node.parity",
+        "name": "Parity gate",
+        "phase": "PARITY_GATE",
+        "kind": "VERIFICATION",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": ["artifact.integration"],
+      "output_artifact_ids": ["artifact.parity_report"],
+      "gate_ids": ["gate.parity.completeness", "gate.parity.reverse_trace"]
+    }
+  ],
+  "dependency_edges": [
+    {
+      "id": "edge.discovery.mapping",
+      "from": "node.discovery",
+      "to": "node.mapping"
+    },
+    {
+      "id": "edge.mapping.restructure",
+      "from": "node.mapping",
+      "to": "node.restructure"
+    },
+    {
+      "id": "edge.restructure.module_transform",
+      "from": "node.restructure",
+      "to": "node.module_transform"
+    },
+    {
+      "id": "edge.module_transform.integration",
+      "from": "node.module_transform",
+      "to": "node.integration"
+    },
+    {
+      "id": "edge.integration.parity",
+      "from": "node.integration",
+      "to": "node.parity"
+    }
+  ],
+  "lineage_edges": [
+    {
+      "id": "lineage.discovery.manifest.out",
+      "node_id": "node.discovery",
+      "artifact_id": "artifact.discovery_manifest",
+      "direction": "OUTPUT"
+    },
+    {
+      "id": "lineage.discovery.registry_seed.out",
+      "node_id": "node.discovery",
+      "artifact_id": "artifact.registry_seed",
+      "direction": "OUTPUT"
+    },
+    {
+      "id": "lineage.mapping.discovery_manifest.in",
+      "node_id": "node.mapping",
+      "artifact_id": "artifact.discovery_manifest",
+      "direction": "INPUT"
+    },
+    {
+      "id": "lineage.mapping.pattern_map.out",
+      "node_id": "node.mapping",
+      "artifact_id": "artifact.pattern_map",
+      "direction": "OUTPUT"
+    },
+    {
+      "id": "lineage.restructure.pattern_map.in",
+      "node_id": "node.restructure",
+      "artifact_id": "artifact.pattern_map",
+      "direction": "INPUT"
+    },
+    {
+      "id": "lineage.restructure.skeleton.out",
+      "node_id": "node.restructure",
+      "artifact_id": "artifact.skeleton",
+      "direction": "OUTPUT"
+    },
+    {
+      "id": "lineage.module_transform.skeleton.in",
+      "node_id": "node.module_transform",
+      "artifact_id": "artifact.skeleton",
+      "direction": "INPUT"
+    },
+    {
+      "id": "lineage.module_transform.modules.out",
+      "node_id": "node.module_transform",
+      "artifact_id": "artifact.modules",
+      "direction": "OUTPUT"
+    },
+    {
+      "id": "lineage.integration.modules.in",
+      "node_id": "node.integration",
+      "artifact_id": "artifact.modules",
+      "direction": "INPUT"
+    },
+    {
+      "id": "lineage.integration.integration.out",
+      "node_id": "node.integration",
+      "artifact_id": "artifact.integration",
+      "direction": "OUTPUT"
+    },
+    {
+      "id": "lineage.parity.integration.in",
+      "node_id": "node.parity",
+      "artifact_id": "artifact.integration",
+      "direction": "INPUT"
+    },
+    {
+      "id": "lineage.parity.report.out",
+      "node_id": "node.parity",
+      "artifact_id": "artifact.parity_report",
+      "direction": "OUTPUT"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "artifact.discovery_manifest",
+      "kind": "MANIFEST",
+      "uri": "artifacts/discovery_manifest.json",
+      "content_hash": "sha256:a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.registry_seed",
+      "kind": "CANONICAL_JSON",
+      "uri": "artifacts/registry_seed.json",
+      "content_hash": "sha256:b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.pattern_map",
+      "kind": "CANONICAL_JSON",
+      "uri": "artifacts/pattern_map.json",
+      "content_hash": "sha256:c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.skeleton",
+      "kind": "CANONICAL_JSON",
+      "uri": "artifacts/skeleton.json",
+      "content_hash": "sha256:d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.modules",
+      "kind": "CANONICAL_JSON",
+      "uri": "artifacts/modules.json",
+      "content_hash": "sha256:e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.integration",
+      "kind": "CANONICAL_JSON",
+      "uri": "artifacts/integration.json",
+      "content_hash": "sha256:f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.parity_report",
+      "kind": "REPORT",
+      "uri": "artifacts/parity_report.json",
+      "content_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "schema_version": "1"
+    }
+  ],
+  "agent_configs": {
+    "node.mapping": {
+      "model": "claude-sonnet-4-6",
+      "max_tokens": 8192,
+      "timeout_secs": 120,
+      "retry_policy": { "max_attempts": 2, "backoff_secs": 5 },
+      "prompt_template": "You are a migration assistant converting a Python codebase to Go.\n\nBelow is the discovery manifest describing the Python project:\n\n{{discovery_manifest}}\n\nFor every Python class, function, and HTTP endpoint, produce a JSON mapping under the key \"mappings\".\nEach mapping entry must have:\n  - python_entity: fully-qualified Python name\n  - go_target: proposed Go identifier (package.Type or package.Func)\n  - kind: one of struct | func | handler\n\nReturn ONLY valid JSON. Example:\n{\"mappings\":[{\"python_entity\":\"app.users.UserService\",\"go_target\":\"users.UserService\",\"kind\":\"struct\"}]}"
+    },
+    "node.restructure": {
+      "model": "claude-sonnet-4-6",
+      "max_tokens": 16384,
+      "timeout_secs": 180,
+      "retry_policy": { "max_attempts": 2, "backoff_secs": 10 },
+      "prompt_template": "You are a Go skeleton generator.\n\nGiven the following Python-to-Go mapping:\n\n{{pattern_map}}\n\nGenerate a complete Go skeleton as a JSON object with key \"files\".\nEach file entry must have:\n  - path: relative file path (e.g. \"users/service.go\")\n  - content: complete file content including package declaration, imports, empty struct bodies, and empty function stubs\n\nAll generated Go code MUST compile with `go build ./...`.\nReturn ONLY valid JSON."
+    },
+    "node.module_transform": {
+      "model": "claude-sonnet-4-6",
+      "max_tokens": 32768,
+      "timeout_secs": 300,
+      "retry_policy": { "max_attempts": 1, "backoff_secs": 0 },
+      "prompt_template": "You are a Python-to-Go translation engine.\n\nSkeleton files to fill in:\n{{skeleton}}\n\nFor each skeleton file, replace every empty function/method stub with a complete Go implementation that faithfully translates the original Python logic.\n\nReturn a JSON object with key \"files\", each entry having:\n  - path: the same relative path as the skeleton\n  - content: the completed Go source\n\nReturn ONLY valid JSON."
+    },
+    "node.integration": {
+      "model": "claude-sonnet-4-6",
+      "max_tokens": 16384,
+      "timeout_secs": 180,
+      "retry_policy": { "max_attempts": 2, "backoff_secs": 10 },
+      "prompt_template": "You are a Go integration assembler.\n\nImplemented modules:\n{{modules}}\n\nGenerate the integration layer:\n1. A go.mod file with module name `verigate_output` and go 1.21\n2. A main.go that imports all packages, registers all HTTP handlers using net/http, and starts a server on :8080\n\nReturn a JSON object with key \"files\", each entry having:\n  - path: relative file path\n  - content: complete file content\n\nReturn ONLY valid JSON."
+    },
+    "node.parity": {
+      "model": "claude-sonnet-4-6",
+      "max_tokens": 8192,
+      "timeout_secs": 120,
+      "retry_policy": { "max_attempts": 1, "backoff_secs": 0 },
+      "prompt_template": "You are a parity judge comparing a Python reference implementation against a generated Go translation.\n\nPython test output:\n{{python_test_output}}\n\nGo build and test output:\n{{go_test_output}}\n\nAnalyse the outputs and return a JSON parity report with keys:\n  - passed: boolean — true only if Go covers all Python behaviour\n  - violations: list of strings describing any missing or incorrect behaviours\n  - elevated_omissions: list of entity names omitted at trace levels 4–6 (endpoints, branches, side effects)\n\nReturn ONLY valid JSON."
+    }
+  },
+  "gates": [
+    {
+      "id": "gate.discovery.schema",
+      "node_id": "node.discovery",
+      "name": "Discovery artifact schema",
+      "severity": "ERROR",
+      "status": "PASSED",
+      "evidence_artifact_ids": ["artifact.discovery_manifest"]
+    },
+    {
+      "id": "gate.mapping.forward_coverage",
+      "node_id": "node.mapping",
+      "name": "Forward coverage — all discovered entities mapped",
+      "severity": "ERROR",
+      "status": "PASSED",
+      "evidence_artifact_ids": ["artifact.pattern_map"]
+    },
+    {
+      "id": "gate.restructure.compile",
+      "node_id": "node.restructure",
+      "name": "Restructure barrier — skeleton compile success",
+      "severity": "ERROR",
+      "status": "PASSED",
+      "evidence_artifact_ids": ["artifact.skeleton"]
+    },
+    {
+      "id": "gate.restructure.interface",
+      "node_id": "node.restructure",
+      "name": "Restructure barrier — interface resolution",
+      "severity": "ERROR",
+      "status": "PASSED",
+      "evidence_artifact_ids": ["artifact.skeleton"]
+    },
+    {
+      "id": "gate.module_transform.schema",
+      "node_id": "node.module_transform",
+      "name": "Module transform artifact schema",
+      "severity": "ERROR",
+      "status": "PASSED",
+      "evidence_artifact_ids": ["artifact.modules"]
+    },
+    {
+      "id": "gate.integration.wiring",
+      "node_id": "node.integration",
+      "name": "Integration wiring completeness",
+      "severity": "ERROR",
+      "status": "PASSED",
+      "evidence_artifact_ids": ["artifact.integration"]
+    },
+    {
+      "id": "gate.parity.completeness",
+      "node_id": "node.parity",
+      "name": "Parity completeness — forward coverage",
+      "severity": "ERROR",
+      "status": "PASSED",
+      "evidence_artifact_ids": ["artifact.parity_report"]
+    },
+    {
+      "id": "gate.parity.reverse_trace",
+      "node_id": "node.parity",
+      "name": "Parity reverse-trace — no silent omissions at endpoint/branch/side-effect levels",
+      "severity": "WARNING",
+      "status": "WARNING",
+      "evidence_artifact_ids": ["artifact.parity_report"]
+    }
+  ]
+}

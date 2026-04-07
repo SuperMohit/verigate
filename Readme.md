@@ -92,16 +92,6 @@ Dominator nodes get Tier 3 verification. Non-dominator leaf nodes get Tier 0.
 
 Label every data element with its source. As data flows through the graph, taint propagates via set union. At any node, if the output contains information not traceable to its taint set, it is flagged as a hallucination.
 
-```python
-def taint_check(node):
-    input_taint = union(parent.taint for parent in node.parents)
-    output_entities = extract_entities(node.output)
-    for entity in output_entities:
-        if entity.source not in input_taint:
-            flag(entity, "NOVEL_ENTITY", node)
-```
-
-This is deterministic set arithmetic with zero LLM cost.
 
 ### 3.4 Strongly Connected Component Detection
 
@@ -134,30 +124,7 @@ node_hash = sha256(
 - **Audit trail**: Full hash chain from every output line back to its source input
 - **Retry integrity**: Retried nodes get new hashes; downstream automatically invalidates
 
-### 4.2 Information-Theoretic Bounds — Hallucination Detection
 
-A node whose output has suspiciously low mutual information with its inputs is generating "new" information — a hallucination candidate. A node whose output has suspiciously high mutual information is just copying and may not be adding value.
-
-**Practical implementation — entity-level tracing:**
-
-For every named entity in the output, trace it back to an input entity or a known transformation rule. Novel entities not traceable to either are flagged.
-
-```python
-def information_bound_check(node):
-    input_entities = extract_named_entities(node.input)
-    output_entities = extract_named_entities(node.output)
-    known_transforms = get_transform_rules(node.type)
-
-    expected = set()
-    for e in input_entities:
-        expected.add(e)
-        for rule in known_transforms:
-            expected.update(rule.apply(e))
-
-    novel = output_entities - expected
-    severity = len(novel) / len(output_entities)
-    return Alert(severity=severity, novel_entities=novel)
-```
 
 **Pre-calibrated bounds per node type:**
 
@@ -280,7 +247,6 @@ Initial discovery artifacts:
 - `error_path_inventory.json`
 - `concurrency_inventory.json`
 - `side_effect_inventory.json`
-- `cross_reference_index.json`
 - `registry_seed.json`
 - `discovery_manifest.json`
 
@@ -649,46 +615,6 @@ Failing test case
 Root cause identified without LLM involvement.
 ```
 
----
-
-## 11. Implementation Roadmap
-
-### Phase 1: Core Infrastructure
-- Rust workspace split into `core`, `engine`, `graph-store`, and `cli`
-- Neo4j-backed repository for workflow graph, lineage, and discovered code entities
-- In-memory DAG validator and execution planner with topological ordering
-- Forward gate framework (schema validation, compilation checks)
-
-### Phase 2: Run State and Canonical Artifacts
-- SQLite-backed run state, artifact metadata, and gate-result persistence
-- Canonical deterministic artifact schemas and manifests
-- Merkle hash computation over canonical artifacts and parent chains
-- Neo4j ingestion from canonical artifacts as a reproducible projection step
-
-### Phase 3: Deterministic Verification and Discovery
-- AST extraction and cross-reference for Python source
-- Dangerous omission category detection for background jobs, error handlers, middleware, implicit behavior, and side effects
-- Control flow graph comparison (Python vs Go)
-- Automated micro-test generation for pattern mappings
-- `go build` / `go vet` / `go test -race` integration
-
-### Phase 4: Reverse Tracing and Failure Policy
-- Six-level reverse trace checks at every phase boundary
-- Branch-level coverage diff between source and target
-- Deterministic failure classification: pass, warn, retryable fail, hard fail, review required
-- HITL checkpoints for elevated-scrutiny omissions, exclusions, and unresolved dominator-node decisions
-
-### Phase 5: Cross-Cutting Layers
-- Information-theoretic bound checking per node type
-- Dominator analysis for automatic tier assignment
-- Incremental re-verification with Merkle-based cache invalidation
-
-### Phase 6: Probabilistic Verification
-- LLM-as-judge integration for fuzzy nodes only
-- Multi-agent consensus protocol for dominator nodes
-- Known-correct registry curation for pattern and dependency mapping
-
----
 
 ## 12. Design Principles Summary
 
@@ -884,35 +810,9 @@ Claude uses its `Read`, `Write`, and `Bash` tools to read artifact files, write 
 
 Task files are preserved in `<output>/tasks/` after the run for inspection and debugging.
 
-## Repository layout
 
-```
-crates/
-  core/         — domain primitives, canonical graph model, artifact schemas, registry types
-  engine/       — DAG planner, gate framework, run store, HITL queue, discovery, agents
-  graph-store/  — Neo4j projection layer for the workflow graph
-  cli/          — all CLI commands and the ratatui TUI
-examples/
-  sample_pipeline.json   — six-phase pipeline covering all gate types
-  fixture_project/       — minimal Python fixture used in unit tests
-docs/
-  adr/          — architecture decision records (ADR-001 through ADR-012)
-  execution/    — implementation notes for the executor, CLI, and discovery
-  verification/ — gate framework, completeness, parity, information bounds
-  ...
-```
 
-## Documentation
 
-Architecture decisions and implementation notes live under [`docs/`](docs/README.md).
-
-Key ADRs:
-
-- [ADR-002](docs/adr/002-run-storage.md) — SQLite for run state
-- [ADR-006](docs/adr/006-failure-handling.md) — gate result disposition and failure policy
-- [ADR-009](docs/adr/009-sdk-task-runner.md) — tool-enabled Claude sessions
-- [ADR-010](docs/adr/010-task-file-pattern.md) — task-file pattern and prompt size budget
-- [ADR-012](docs/adr/012-tui.md) — terminal UI design
 
 ## Development
 

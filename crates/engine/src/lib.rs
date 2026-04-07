@@ -21,10 +21,11 @@ mod scc;
 mod tiers;
 
 pub use phase_agents::{
-    GeneratedFile, IntegrationAgent, IntegrationBundle, MappingAgent, MappingEntry,
-    ModuleBundle, ModuleTransformAgent, ParityGate, ParityReport, PatternMap,
-    PhaseAgentError, RestructureAgent, SkeletonBundle, collect_go_test_output,
-    collect_python_test_output,
+    FieldMapping, GeneratedFile, GoVerificationResult, IntegrationAgent, IntegrationBundle,
+    MappingAgent, MappingEntry, ModelMigrationEntry, ModuleBundle, ModuleTransformAgent, ParityGate,
+    ParityMode, ParityReport, PatternMap, PhaseAgentError, PythonTestResult, RestructureAgent,
+    SchemaMigrationSpec, SchemaTranslationAgent, SkeletonBundle, collect_go_test_output,
+    collect_python_test_output, find_unimplemented_panics, run_go_vet,
 };
 pub use pipeline_config::PipelineConfig;
 pub use agent::{

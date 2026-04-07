@@ -1,0 +1,342 @@
+{
+  "nodes": [
+    {
+      "node": {
+        "id": "node.discovery",
+        "name": "Codebase discovery — Flask/SQLAlchemy PostgreSQL app",
+        "phase": "DISCOVERY",
+        "kind": "DISCOVERY",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": [],
+      "output_artifact_ids": ["artifact.discovery_manifest", "artifact.registry_seed", "artifact.database_inventory"],
+      "gate_ids": ["gate.discovery.schema"]
+    },
+    {
+      "node": {
+        "id": "node.schema_translation",
+        "name": "Schema translation — PostgreSQL/SQLAlchemy → MongoDB document design",
+        "phase": "SCHEMA_TRANSLATION",
+        "kind": "TRANSFORM",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": ["artifact.database_inventory"],
+      "output_artifact_ids": ["artifact.schema_migration_spec"],
+      "gate_ids": ["gate.schema_translation.completeness"]
+    },
+    {
+      "node": {
+        "id": "node.mapping",
+        "name": "Pattern and dependency mapping — SQLAlchemy ORM to mongo-driver",
+        "phase": "MAPPING",
+        "kind": "TRANSFORM",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": ["artifact.discovery_manifest", "artifact.schema_migration_spec"],
+      "output_artifact_ids": ["artifact.pattern_map"],
+      "gate_ids": ["gate.mapping.forward_coverage", "gate.mapping.pattern_map_coverage", "gate.mapping.go_target_uniqueness"]
+    },
+    {
+      "node": {
+        "id": "node.restructure",
+        "name": "Restructure — Go skeleton with mongo-driver wiring",
+        "phase": "RESTRUCTURE",
+        "kind": "TRANSFORM",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": ["artifact.pattern_map"],
+      "output_artifact_ids": ["artifact.skeleton"],
+      "gate_ids": ["gate.restructure.compile", "gate.restructure.interface"]
+    },
+    {
+      "node": {
+        "id": "node.module_transform",
+        "name": "Module transform — fill Go implementations (MongoDB persistence layer)",
+        "phase": "MODULE_TRANSFORM",
+        "kind": "TRANSFORM",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": ["artifact.skeleton"],
+      "output_artifact_ids": ["artifact.modules"],
+      "gate_ids": ["gate.module_transform.schema", "gate.module_transform.no_panics"]
+    },
+    {
+      "node": {
+        "id": "node.integration",
+        "name": "Integration assembly — wire HTTP handlers with MongoDB client",
+        "phase": "INTEGRATION",
+        "kind": "INTEGRATION",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": ["artifact.modules"],
+      "output_artifact_ids": ["artifact.integration"],
+      "gate_ids": ["gate.integration.wiring", "gate.integration.route_count"]
+    },
+    {
+      "node": {
+        "id": "node.parity",
+        "name": "Parity gate — API-level behavioral equivalence (cross-DB)",
+        "phase": "PARITY_GATE",
+        "kind": "VERIFICATION",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": ["artifact.integration"],
+      "output_artifact_ids": ["artifact.parity_report"],
+      "gate_ids": ["gate.parity.completeness", "gate.parity.reverse_trace"]
+    }
+  ],
+  "dependency_edges": [
+    { "id": "edge.discovery.schema_translation", "from": "node.discovery",          "to": "node.schema_translation" },
+    { "id": "edge.schema_translation.mapping",   "from": "node.schema_translation", "to": "node.mapping" },
+    { "id": "edge.discovery.mapping",            "from": "node.discovery",          "to": "node.mapping" },
+    { "id": "edge.mapping.restructure",          "from": "node.mapping",            "to": "node.restructure" },
+    { "id": "edge.restructure.module_transform", "from": "node.restructure",        "to": "node.module_transform" },
+    { "id": "edge.module_transform.integration", "from": "node.module_transform",   "to": "node.integration" },
+    { "id": "edge.integration.parity",           "from": "node.integration",        "to": "node.parity" }
+  ],
+  "lineage_edges": [
+    { "id": "lineage.discovery.manifest.out",      "node_id": "node.discovery",          "artifact_id": "artifact.discovery_manifest",   "direction": "OUTPUT" },
+    { "id": "lineage.discovery.registry_seed.out", "node_id": "node.discovery",          "artifact_id": "artifact.registry_seed",         "direction": "OUTPUT" },
+    { "id": "lineage.discovery.db_inventory.out",  "node_id": "node.discovery",          "artifact_id": "artifact.database_inventory",    "direction": "OUTPUT" },
+    { "id": "lineage.schema_trans.db_inv.in",      "node_id": "node.schema_translation", "artifact_id": "artifact.database_inventory",    "direction": "INPUT" },
+    { "id": "lineage.schema_trans.spec.out",       "node_id": "node.schema_translation", "artifact_id": "artifact.schema_migration_spec", "direction": "OUTPUT" },
+    { "id": "lineage.mapping.manifest.in",         "node_id": "node.mapping",            "artifact_id": "artifact.discovery_manifest",    "direction": "INPUT" },
+    { "id": "lineage.mapping.schema_spec.in",      "node_id": "node.mapping",            "artifact_id": "artifact.schema_migration_spec", "direction": "INPUT" },
+    { "id": "lineage.mapping.pattern_map.out",     "node_id": "node.mapping",            "artifact_id": "artifact.pattern_map",           "direction": "OUTPUT" },
+    { "id": "lineage.restructure.pattern_map.in",  "node_id": "node.restructure",        "artifact_id": "artifact.pattern_map",           "direction": "INPUT" },
+    { "id": "lineage.restructure.skeleton.out",    "node_id": "node.restructure",        "artifact_id": "artifact.skeleton",              "direction": "OUTPUT" },
+    { "id": "lineage.transform.skeleton.in",       "node_id": "node.module_transform",   "artifact_id": "artifact.skeleton",              "direction": "INPUT" },
+    { "id": "lineage.transform.modules.out",       "node_id": "node.module_transform",   "artifact_id": "artifact.modules",               "direction": "OUTPUT" },
+    { "id": "lineage.integration.modules.in",      "node_id": "node.integration",        "artifact_id": "artifact.modules",               "direction": "INPUT" },
+    { "id": "lineage.integration.out",             "node_id": "node.integration",        "artifact_id": "artifact.integration",           "direction": "OUTPUT" },
+    { "id": "lineage.parity.integration.in",       "node_id": "node.parity",             "artifact_id": "artifact.integration",           "direction": "INPUT" },
+    { "id": "lineage.parity.report.out",           "node_id": "node.parity",             "artifact_id": "artifact.parity_report",         "direction": "OUTPUT" }
+  ],
+  "artifacts": [
+    {
+      "id": "artifact.discovery_manifest",
+      "kind": "MANIFEST",
+      "uri": "artifacts/flask_mongo/discovery_manifest.json",
+      "content_hash": "sha256:1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.registry_seed",
+      "kind": "CANONICAL_JSON",
+      "uri": "artifacts/flask_mongo/registry_seed.json",
+      "content_hash": "sha256:2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.database_inventory",
+      "kind": "CANONICAL_JSON",
+      "uri": "artifacts/flask_mongo/database_inventory.json",
+      "content_hash": "sha256:0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.schema_migration_spec",
+      "kind": "CANONICAL_JSON",
+      "uri": "artifacts/flask_mongo/schema_migration_spec.json",
+      "content_hash": "sha256:1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.pattern_map",
+      "kind": "CANONICAL_JSON",
+      "uri": "artifacts/flask_mongo/pattern_map.json",
+      "content_hash": "sha256:3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.skeleton",
+      "kind": "CANONICAL_JSON",
+      "uri": "artifacts/flask_mongo/skeleton.json",
+      "content_hash": "sha256:4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.modules",
+      "kind": "CANONICAL_JSON",
+      "uri": "artifacts/flask_mongo/modules.json",
+      "content_hash": "sha256:5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.integration",
+      "kind": "CANONICAL_JSON",
+      "uri": "artifacts/flask_mongo/integration.json",
+      "content_hash": "sha256:6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.parity_report",
+      "kind": "REPORT",
+      "uri": "artifacts/flask_mongo/parity_report.json",
+      "content_hash": "sha256:7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b",
+      "schema_version": "1"
+    }
+  ],
+  "target_config": {
+    "source_db": "postgresql",
+    "target_db": "mongodb",
+    "source_orm": "sqlalchemy"
+  },
+  "agent_configs": {
+    "node.schema_translation": {
+      "model": "claude-sonnet-4-6",
+      "max_tokens": 8192,
+      "timeout_secs": 300,
+      "retry_policy": { "max_attempts": 2, "backoff_secs": 5 },
+      "prompt_template": "You are a database schema migration specialist translating a PostgreSQL/SQLAlchemy schema to MongoDB document design.\n\nDatabase inventory (SQLAlchemy models, FKs, query sites):\n{{database_inventory}}\n\nTarget configuration:\n{{target_config}}\n\nFor each SQLAlchemy model produce a migration entry with:\n  - source_model: fully-qualified Python class name\n  - target_collection: MongoDB collection name (snake_case, plural)\n  - field_mappings: list of { source_field, target_field, fk_strategy } where fk_strategy is one of:\n      \"embed\"     — denormalize the related document inline\n      \"reference\" — store ObjectId reference (like FK)\n      null        — non-FK field, no strategy needed\n\nDesign guidelines:\n  1. One-to-many relationships owned by the parent should be embedded arrays.\n  2. Many-to-many and shared references should use ObjectId references.\n  3. Frequently co-queried data should be embedded to avoid extra round-trips.\n  4. Include source_db and target_db at the top level.\n\nReturn ONLY valid JSON matching the SchemaMigrationSpec schema:\n  { \"source_db\": \"postgresql\", \"target_db\": \"mongodb\", \"models\": [...] }"
+    },
+    "node.mapping": {
+      "model": "claude-sonnet-4-6",
+      "max_tokens": 8192,
+      "timeout_secs": 300,
+      "retry_policy": { "max_attempts": 2, "backoff_secs": 5 },
+      "prompt_template": "You are a migration assistant converting a Flask/SQLAlchemy (PostgreSQL) application to Go with MongoDB (mongo-driver).\n\nDiscovery manifest:\n{{discovery_manifest}}\n\nSchema migration spec (PostgreSQL → MongoDB document design):\n{{schema_migration_spec}}\n\nFor every Python class, function, and HTTP endpoint produce a JSON mapping under key \"mappings\".\nEach entry must have:\n  - python_entity: fully-qualified name\n  - go_target: proposed Go identifier\n  - kind: one of struct | func | handler | interface | repository | middleware\n\nMapping rules for the cross-DB migration:\n  - SQLAlchemy model classes → Go structs matching the MongoDB document shape in schema_migration_spec\n  - db.session.query() / db.session.filter() calls → mongo-driver Collection.Find() / Collection.FindOne()\n  - db.session.add() / db.session.commit() → Collection.InsertOne() / Collection.UpdateOne()\n  - db.session.delete() / db.session.commit() → Collection.DeleteOne()\n  - Raw SQL queries → mongo-driver aggregation pipelines or bson.D filter expressions\n  - Flask-SQLAlchemy relationships (lazy-loaded) → explicit repository lookup or embedded field per spec\n\nReturn ONLY valid JSON."
+    },
+    "node.restructure": {
+      "model": "claude-sonnet-4-6",
+      "max_tokens": 16384,
+      "timeout_secs": 180,
+      "retry_policy": { "max_attempts": 2, "backoff_secs": 10 },
+      "prompt_template": "You are a Go skeleton generator for a Flask application migrated from PostgreSQL (SQLAlchemy) to MongoDB (mongo-driver).\n\nPython-to-Go mapping:\n{{pattern_map}}\n\nGenerate a compilable Go skeleton as JSON with key \"files\". Package layout:\n  - internal/models/   — Go structs matching MongoDB document shapes (bson tags)\n  - internal/repo/     — Repository interfaces and mongo-driver implementations\n  - internal/handlers/ — HTTP handler stubs (net/http or chi router)\n  - internal/middleware/— Auth, logging, recovery middleware stubs\n  - cmd/server/main.go — Server entry point, MongoDB client init, route wiring\n  - go.mod             — module github.com/example/app-go, go 1.22, require go.mongodb.org/mongo-driver v1\n\nAll structs must use `bson:\"field_name\"` and `json:\"field_name\"` tags.\nAll repository methods must compile (can be stubs returning nil/error).\nReturn ONLY valid JSON."
+    },
+    "node.module_transform": {
+      "model": "claude-sonnet-4-6",
+      "max_tokens": 32768,
+      "timeout_secs": 300,
+      "retry_policy": { "max_attempts": 1, "backoff_secs": 0 },
+      "prompt_template": "You are a Python-to-Go translation engine targeting a MongoDB-backed Go service.\n\nSkeleton:\n{{skeleton}}\n\nFor each file fill every stub with a complete Go implementation:\n  - Repository methods must use go.mongodb.org/mongo-driver/mongo and bson primitives\n  - Respect the embed vs reference decisions from the schema migration spec:\n      embedded: populate the nested struct inline when reading/writing\n      reference: store/retrieve primitive.ObjectID, expose a Load() method for lazy fetch\n  - HTTP handlers must decode JSON request bodies with encoding/json\n  - Use context.Context threading throughout (pass ctx from http.Request)\n  - All errors must be wrapped with fmt.Errorf(\"...: %w\", err)\n  - No panic(\"not implemented\") — every method must have a real body\n\nReturn a JSON object with key \"files\". Return ONLY valid JSON."
+    },
+    "node.integration": {
+      "model": "claude-sonnet-4-6",
+      "max_tokens": 16384,
+      "timeout_secs": 180,
+      "retry_policy": { "max_attempts": 2, "backoff_secs": 10 },
+      "prompt_template": "You are a Go integration assembler for a Flask → MongoDB migration.\n\nImplemented modules:\n{{modules}}\n\nGenerate:\n1. An updated go.mod with all required dependencies (mongo-driver, chi or gorilla/mux, etc.)\n2. A cmd/server/main.go that:\n   - Connects to MongoDB using MONGODB_URI environment variable\n   - Instantiates all repositories with the mongo.Database handle\n   - Registers all HTTP routes (matching the original Flask URL map)\n   - Applies middleware (logging, recovery, CORS if present)\n   - Starts the HTTP server on :8080 (or PORT env var)\n\nEvery original Flask route must appear exactly once in the Go router.\nReturn a JSON object with key \"files\". Return ONLY valid JSON."
+    },
+    "node.parity": {
+      "model": "claude-sonnet-4-6",
+      "max_tokens": 8192,
+      "timeout_secs": 120,
+      "retry_policy": { "max_attempts": 1, "backoff_secs": 0 },
+      "prompt_template": "You are a parity judge comparing a Flask/PostgreSQL application against its Go/MongoDB port.\n\nThis is a CROSS-DATABASE migration (PostgreSQL → MongoDB). Storage-layer differences are EXPECTED and must NOT be reported as violations. Evaluate API/HTTP-level behaviour only.\n\nPython test output:\n{{python_test_output}}\n\nGo build and test output:\n{{go_test_output}}\n\nVerify the following behaviours are equivalent:\n  1. HTTP route set — every Flask endpoint has a matching Go handler\n  2. Request/response JSON shapes are identical for all endpoints\n  3. HTTP status codes match (200, 201, 400, 404, 422, 500)\n  4. Authentication middleware behaviour (401/403 responses)\n  5. Pagination parameters (page, per_page, cursor) produce equivalent result sets\n  6. Soft-delete semantics (deleted_at field) are preserved\n  7. Optimistic-lock / ETag behaviour matches where present\n  8. Error response envelope format is identical\n\nDo NOT flag as violations:\n  - SQL vs BSON query syntax\n  - JOIN vs embedded document reads\n  - Transaction vs document-level atomicity (unless API contract is broken)\n  - Index definitions or explain plans\n\nReturn JSON with keys:\n  - passed: boolean\n  - violations: list of API-level mismatches\n  - elevated_omissions: entities missed at endpoint/branch/side-effect levels\n\nReturn ONLY valid JSON."
+    }
+  },
+  "gates": [
+    {
+      "id": "gate.discovery.schema",
+      "node_id": "node.discovery",
+      "name": "Discovery artifact schema — Flask/SQLAlchemy inventory complete including ORM models",
+      "severity": "ERROR",
+      "status": "PENDING",
+      "evidence_artifact_ids": ["artifact.discovery_manifest", "artifact.database_inventory"]
+    },
+    {
+      "id": "gate.schema_translation.completeness",
+      "node_id": "node.schema_translation",
+      "name": "Schema translation completeness — every SQLAlchemy model has a MongoDB collection, every FK has embed/reference decision",
+      "severity": "ERROR",
+      "status": "PENDING",
+      "evidence_artifact_ids": ["artifact.schema_migration_spec"]
+    },
+    {
+      "id": "gate.mapping.forward_coverage",
+      "node_id": "node.mapping",
+      "name": "Forward coverage — all Python entities mapped to Go targets",
+      "severity": "ERROR",
+      "status": "PENDING",
+      "evidence_artifact_ids": ["artifact.pattern_map"]
+    },
+    {
+      "id": "gate.mapping.pattern_map_coverage",
+      "node_id": "node.mapping",
+      "name": "Pattern map full-set coverage — every discovered entity has a pattern_map entry",
+      "severity": "ERROR",
+      "status": "PENDING",
+      "evidence_artifact_ids": ["artifact.pattern_map"]
+    },
+    {
+      "id": "gate.mapping.go_target_uniqueness",
+      "node_id": "node.mapping",
+      "name": "Go target uniqueness — no two Python entities share the same go_target identifier",
+      "severity": "ERROR",
+      "status": "PENDING",
+      "evidence_artifact_ids": ["artifact.pattern_map"]
+    },
+    {
+      "id": "gate.restructure.compile",
+      "node_id": "node.restructure",
+      "name": "Restructure barrier — Go skeleton compiles (go build ./...)",
+      "severity": "ERROR",
+      "status": "PENDING",
+      "evidence_artifact_ids": ["artifact.skeleton"]
+    },
+    {
+      "id": "gate.restructure.interface",
+      "node_id": "node.restructure",
+      "name": "Restructure barrier — Repository interfaces resolve",
+      "severity": "ERROR",
+      "status": "PENDING",
+      "evidence_artifact_ids": ["artifact.skeleton"]
+    },
+    {
+      "id": "gate.module_transform.schema",
+      "node_id": "node.module_transform",
+      "name": "Module transform schema — all stubs filled, no TODO markers",
+      "severity": "ERROR",
+      "status": "PENDING",
+      "evidence_artifact_ids": ["artifact.modules"]
+    },
+    {
+      "id": "gate.module_transform.no_panics",
+      "node_id": "node.module_transform",
+      "name": "No unimplemented panics — grep confirms zero panic(\"not implemented\") in generated Go",
+      "severity": "ERROR",
+      "status": "PENDING",
+      "evidence_artifact_ids": ["artifact.modules"]
+    },
+    {
+      "id": "gate.integration.wiring",
+      "node_id": "node.integration",
+      "name": "Integration wiring — all routes registered in main.go",
+      "severity": "ERROR",
+      "status": "PENDING",
+      "evidence_artifact_ids": ["artifact.integration"]
+    },
+    {
+      "id": "gate.integration.route_count",
+      "node_id": "node.integration",
+      "name": "Route count cross-check — Go router registers exactly as many routes as Flask discovered",
+      "severity": "ERROR",
+      "status": "PENDING",
+      "evidence_artifact_ids": ["artifact.integration", "artifact.discovery_manifest"]
+    },
+    {
+      "id": "gate.parity.completeness",
+      "node_id": "node.parity",
+      "name": "Parity completeness — Go covers all 8 cross-DB API equivalence criteria",
+      "severity": "ERROR",
+      "status": "PENDING",
+      "evidence_artifact_ids": ["artifact.parity_report"]
+    },
+    {
+      "id": "gate.parity.reverse_trace",
+      "node_id": "node.parity",
+      "name": "Parity reverse-trace — no silent omissions at endpoint/branch/side-effect levels",
+      "severity": "WARNING",
+      "status": "PENDING",
+      "evidence_artifact_ids": ["artifact.parity_report"]
+    }
+  ]
+}

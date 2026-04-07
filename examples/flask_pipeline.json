@@ -15,6 +15,19 @@
     },
     {
       "node": {
+        "id": "node.schema_translation",
+        "name": "Schema translation — database inventory to migration spec",
+        "phase": "SCHEMA_TRANSLATION",
+        "kind": "TRANSFORM",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": ["artifact.database_inventory"],
+      "output_artifact_ids": ["artifact.schema_migration_spec"],
+      "gate_ids": ["gate.schema_translation.completeness"]
+    },
+    {
+      "node": {
         "id": "node.mapping",
         "name": "Pattern and dependency mapping",
         "phase": "MAPPING",
@@ -22,7 +35,7 @@
         "status": "PENDING",
         "version": "v1"
       },
-      "input_artifact_ids": ["artifact.discovery_manifest"],
+      "input_artifact_ids": ["artifact.discovery_manifest", "artifact.schema_migration_spec"],
       "output_artifact_ids": ["artifact.pattern_map"],
       "gate_ids": ["gate.mapping.forward_coverage"]
     },
@@ -80,16 +93,22 @@
     }
   ],
   "dependency_edges": [
-    { "id": "edge.discovery.mapping",         "from": "node.discovery",        "to": "node.mapping" },
-    { "id": "edge.mapping.restructure",        "from": "node.mapping",          "to": "node.restructure" },
+    { "id": "edge.discovery.schema_translation", "from": "node.discovery",          "to": "node.schema_translation" },
+    { "id": "edge.schema_translation.mapping",   "from": "node.schema_translation", "to": "node.mapping" },
+    { "id": "edge.discovery.mapping",            "from": "node.discovery",          "to": "node.mapping" },
+    { "id": "edge.mapping.restructure",          "from": "node.mapping",            "to": "node.restructure" },
     { "id": "edge.restructure.module_transform","from": "node.restructure",      "to": "node.module_transform" },
     { "id": "edge.module_transform.integration","from": "node.module_transform", "to": "node.integration" },
     { "id": "edge.integration.parity",         "from": "node.integration",      "to": "node.parity" }
   ],
   "lineage_edges": [
-    { "id": "lineage.discovery.manifest.out",     "node_id": "node.discovery",        "artifact_id": "artifact.discovery_manifest", "direction": "OUTPUT" },
-    { "id": "lineage.discovery.registry_seed.out","node_id": "node.discovery",        "artifact_id": "artifact.registry_seed",      "direction": "OUTPUT" },
-    { "id": "lineage.mapping.manifest.in",        "node_id": "node.mapping",          "artifact_id": "artifact.discovery_manifest", "direction": "INPUT" },
+    { "id": "lineage.discovery.manifest.out",       "node_id": "node.discovery",          "artifact_id": "artifact.discovery_manifest",   "direction": "OUTPUT" },
+    { "id": "lineage.discovery.registry_seed.out", "node_id": "node.discovery",          "artifact_id": "artifact.registry_seed",         "direction": "OUTPUT" },
+    { "id": "lineage.discovery.db_inventory.out",  "node_id": "node.discovery",          "artifact_id": "artifact.database_inventory",    "direction": "OUTPUT" },
+    { "id": "lineage.schema_trans.db_inv.in",      "node_id": "node.schema_translation", "artifact_id": "artifact.database_inventory",    "direction": "INPUT" },
+    { "id": "lineage.schema_trans.spec.out",       "node_id": "node.schema_translation", "artifact_id": "artifact.schema_migration_spec", "direction": "OUTPUT" },
+    { "id": "lineage.mapping.manifest.in",         "node_id": "node.mapping",            "artifact_id": "artifact.discovery_manifest",    "direction": "INPUT" },
+    { "id": "lineage.mapping.schema_spec.in",      "node_id": "node.mapping",            "artifact_id": "artifact.schema_migration_spec", "direction": "INPUT" },
     { "id": "lineage.mapping.pattern_map.out",    "node_id": "node.mapping",          "artifact_id": "artifact.pattern_map",        "direction": "OUTPUT" },
     { "id": "lineage.restructure.pattern_map.in", "node_id": "node.restructure",      "artifact_id": "artifact.pattern_map",        "direction": "INPUT" },
     { "id": "lineage.restructure.skeleton.out",   "node_id": "node.restructure",      "artifact_id": "artifact.skeleton",           "direction": "OUTPUT" },
@@ -113,6 +132,20 @@
       "kind": "CANONICAL_JSON",
       "uri": "artifacts/flask/registry_seed.json",
       "content_hash": "sha256:2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.database_inventory",
+      "kind": "CANONICAL_JSON",
+      "uri": "artifacts/flask/database_inventory.json",
+      "content_hash": "sha256:0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b",
+      "schema_version": "1"
+    },
+    {
+      "id": "artifact.schema_migration_spec",
+      "kind": "CANONICAL_JSON",
+      "uri": "artifacts/flask/schema_migration_spec.json",
+      "content_hash": "sha256:1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c",
       "schema_version": "1"
     },
     {
@@ -189,6 +222,14 @@
     }
   },
   "gates": [
+    {
+      "id": "gate.schema_translation.completeness",
+      "node_id": "node.schema_translation",
+      "name": "Schema translation completeness — every model has a target collection, every FK has embed/reference decision",
+      "severity": "ERROR",
+      "status": "PENDING",
+      "evidence_artifact_ids": ["artifact.schema_migration_spec"]
+    },
     {
       "id": "gate.discovery.schema",
       "node_id": "node.discovery",

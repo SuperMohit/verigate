@@ -19,6 +19,7 @@ pub struct RunId(pub String);
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum WorkflowPhase {
     Discovery,
+    SchemaTranslation,
     Mapping,
     Restructure,
     ModuleTransform,

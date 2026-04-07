@@ -287,7 +287,7 @@ fn e2e_six_phase_pipeline_with_mock_agents_produces_go_output() {
     // Use placeholder outputs (no real test suites invoked in the mock path).
     let python_out = "exit_code=0\nstdout: 3 passed\n";
     let go_out = "go build exit=0\ngo test exit=0\nok verigate_output 0.001s\n";
-    let parity = parity_gate.run(python_out, go_out).unwrap();
+    let parity = parity_gate.run_raw(python_out, go_out).unwrap();
     assert!(parity.passed, "parity report must pass in the mock scenario");
     assert!(parity.is_clean(), "no elevated omissions expected in the mock scenario");
     assert_eq!(parity.elevated_omissions.len(), 0);

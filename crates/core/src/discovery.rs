@@ -34,6 +34,7 @@ pub enum DiscoveryArtifactKind {
     SideEffectInventory,
     CrossReferenceIndex,
     RegistrySeed,
+    DatabaseInventory,
     DiscoveryManifest,
 }
 
@@ -50,6 +51,7 @@ impl DiscoveryArtifactKind {
             Self::SideEffectInventory => "side_effect_inventory.json",
             Self::CrossReferenceIndex => "cross_reference_index.json",
             Self::RegistrySeed => "registry_seed.json",
+            Self::DatabaseInventory => "database_inventory.json",
             Self::DiscoveryManifest => "discovery_manifest.json",
         }
     }
@@ -202,6 +204,107 @@ pub struct SideEffectInventoryRecord {
     pub owning_function_id: Option<String>,
     pub target_name: Option<String>,
     pub span: SourceSpan,
+}
+
+// ── Database inventory ────────────────────────────────────────────────────────
+
+/// The ORM framework inferred from imports / class declarations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum OrmFramework {
+    SqlAlchemy,
+    DjangoOrm,
+    Peewee,
+    Unknown,
+}
+
+/// An ORM model class discovered in the source (e.g. a SQLAlchemy `db.Model` subclass).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DatabaseModelRecord {
+    pub model_id: String,
+    /// Fully-qualified class name (e.g. `app.models.User`).
+    pub qualified_name: String,
+    /// Columns / fields declared on the model.
+    pub column_names: Vec<String>,
+    /// Names of other models referenced via ForeignKey / relationship.
+    pub foreign_key_targets: Vec<String>,
+    pub orm: OrmFramework,
+    pub span: SourceSpan,
+}
+
+impl DatabaseModelRecord {
+    fn normalize(&mut self) {
+        self.column_names.sort();
+        self.foreign_key_targets.sort();
+    }
+}
+
+/// The kind of database interaction at a call site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum QuerySiteKind {
+    /// ORM session / query call (e.g. `db.session.query(...)`, `Model.query.filter(...)`)
+    OrmQuery,
+    /// Raw SQL string passed to `execute` / `text` / `cursor.execute`
+    RawSql,
+    /// Bulk-write (insert_many, bulk_save_objects, etc.)
+    BulkWrite,
+}
+
+/// A database call site (ORM query or raw SQL) in source code.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DatabaseQuerySiteRecord {
+    pub query_site_id: String,
+    pub kind: QuerySiteKind,
+    /// Owning function where the call appears.
+    pub owning_function_id: Option<String>,
+    /// ORM model or table name involved, if deterministically identifiable.
+    pub target_name: Option<String>,
+    pub span: SourceSpan,
+}
+
+/// The kind of transaction boundary detected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TransactionBoundaryKind {
+    /// `db.session.commit()`
+    Commit,
+    /// `db.session.rollback()`
+    Rollback,
+    /// `with db.session.begin():` or `@transactional` decorator
+    Begin,
+    /// `db.session.flush()`
+    Flush,
+}
+
+/// A transaction boundary (commit / rollback / begin) in source code.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DatabaseTransactionBoundaryRecord {
+    pub boundary_id: String,
+    pub kind: TransactionBoundaryKind,
+    pub owning_function_id: Option<String>,
+    pub span: SourceSpan,
+}
+
+/// Canonical database inventory artifact produced by the discovery phase.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatabaseInventoryArtifact {
+    pub metadata: DiscoveryArtifactMetadata,
+    pub models: Vec<DatabaseModelRecord>,
+    pub query_sites: Vec<DatabaseQuerySiteRecord>,
+    pub transaction_boundaries: Vec<DatabaseTransactionBoundaryRecord>,
+}
+
+impl DatabaseInventoryArtifact {
+    pub fn normalized(mut self) -> Self {
+        for model in &mut self.models {
+            model.normalize();
+        }
+        self.models.sort();
+        self.query_sites.sort();
+        self.transaction_boundaries.sort();
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -495,5 +598,68 @@ mod tests {
             DiscoveryArtifactKind::FileInventory
         );
         assert_eq!(decoded, artifact);
+    }
+
+    #[test]
+    fn database_inventory_kind_has_correct_file_name() {
+        assert_eq!(
+            DiscoveryArtifactKind::DatabaseInventory.file_name(),
+            "database_inventory.json"
+        );
+    }
+
+    #[test]
+    fn database_inventory_artifact_round_trips_through_json() {
+        let artifact = DatabaseInventoryArtifact {
+            metadata: DiscoveryArtifactMetadata::new("py-ast@1.0.0", "sha256:db"),
+            models: vec![DatabaseModelRecord {
+                model_id: "model:app.models.User".into(),
+                qualified_name: "app.models.User".into(),
+                column_names: vec!["email".into(), "id".into()],
+                foreign_key_targets: vec!["app.models.Role".into()],
+                orm: OrmFramework::SqlAlchemy,
+                span: SourceSpan {
+                    file_path: "app/models.py".into(),
+                    line: 10,
+                    column: 0,
+                    end_line: Some(25),
+                    end_column: Some(0),
+                },
+            }],
+            query_sites: vec![DatabaseQuerySiteRecord {
+                query_site_id: "qsite:app.views.get_user:1".into(),
+                kind: QuerySiteKind::OrmQuery,
+                owning_function_id: Some("fn:app.views.get_user".into()),
+                target_name: Some("User".into()),
+                span: SourceSpan {
+                    file_path: "app/views.py".into(),
+                    line: 42,
+                    column: 4,
+                    end_line: None,
+                    end_column: None,
+                },
+            }],
+            transaction_boundaries: vec![DatabaseTransactionBoundaryRecord {
+                boundary_id: "txn:app.views.create_user:1".into(),
+                kind: TransactionBoundaryKind::Commit,
+                owning_function_id: Some("fn:app.views.create_user".into()),
+                span: SourceSpan {
+                    file_path: "app/views.py".into(),
+                    line: 60,
+                    column: 4,
+                    end_line: None,
+                    end_column: None,
+                },
+            }],
+        }
+        .normalized();
+
+        let json = serde_json::to_string(&artifact).unwrap();
+        let decoded: DatabaseInventoryArtifact = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(decoded, artifact);
+        assert!(json.contains("\"SQL_ALCHEMY\""));
+        assert!(json.contains("\"ORM_QUERY\""));
+        assert!(json.contains("\"COMMIT\""));
     }
 }

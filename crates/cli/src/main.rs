@@ -393,6 +393,18 @@ struct AggregatedDiscoveryManifest {
     functions: Vec<FunctionSummary>,
     endpoints: Vec<EndpointSummary>,
     error_paths: Vec<ErrorPathSummary>,
+    database_models: Vec<DatabaseModelSummary>,
+}
+
+#[derive(Serialize)]
+struct DatabaseModelSummary {
+    id: String,
+    qualified_name: String,
+    orm: String,
+    column_names: Vec<String>,
+    foreign_key_targets: Vec<String>,
+    file: String,
+    line: u32,
 }
 
 #[derive(Serialize)]
@@ -681,6 +693,10 @@ fn cmd_run_real_impl(
                 let ac = require_agent_config(config, &node_id.0)?;
                 phase_parity(ac, source_dir, &artifacts_dir, &go_src_dir, &tasks_dir, &mut materialized, resume)
             }
+            WorkflowPhase::SchemaTranslation => {
+                let ac = require_agent_config(config, &node_id.0)?;
+                phase_schema_translation(ac, config, &artifacts_dir, &tasks_dir, &mut materialized)
+            }
         };
 
         let status = match phase_result {
@@ -907,6 +923,14 @@ fn phase_discovery(
     write_artifact(artifacts_dir, "endpoint_inventory.json", &ast.endpoint_inventory)?;
     write_artifact(artifacts_dir, "error_path_inventory.json", &ast.error_path_inventory)?;
     write_artifact(artifacts_dir, "concurrency_inventory.json", &ast.concurrency_inventory)?;
+    write_artifact(artifacts_dir, "database_inventory.json", &ast.database_inventory)?;
+
+    eprintln!(
+        "    discovery: {} ORM models, {} query sites, {} transaction boundaries",
+        ast.database_inventory.models.len(),
+        ast.database_inventory.query_sites.len(),
+        ast.database_inventory.transaction_boundaries.len(),
+    );
 
     // 6. Build and write consolidated discovery manifest (for mapping agent)
     let manifest = build_aggregated_manifest(source_dir, &file_inv, &ast);
@@ -1004,6 +1028,20 @@ fn build_aggregated_manifest(
                 exception_type: ep.exception_type.clone(),
             })
             .collect(),
+        database_models: ast
+            .database_inventory
+            .models
+            .iter()
+            .map(|m| DatabaseModelSummary {
+                id: m.model_id.clone(),
+                qualified_name: m.qualified_name.clone(),
+                orm: format!("{:?}", m.orm),
+                column_names: m.column_names.clone(),
+                foreign_key_targets: m.foreign_key_targets.clone(),
+                file: m.span.file_path.clone(),
+                line: m.span.line,
+            })
+            .collect(),
     }
 }
 
@@ -1020,6 +1058,7 @@ fn build_discovery_manifest_toc(
         (DiscoveryArtifactKind::EndpointInventory, ast.endpoint_inventory.endpoints.len()),
         (DiscoveryArtifactKind::ErrorPathInventory, ast.error_path_inventory.error_paths.len()),
         (DiscoveryArtifactKind::ConcurrencyInventory, ast.concurrency_inventory.concurrency_sites.len()),
+        (DiscoveryArtifactKind::DatabaseInventory, ast.database_inventory.models.len() + ast.database_inventory.query_sites.len() + ast.database_inventory.transaction_boundaries.len()),
         (DiscoveryArtifactKind::CrossReferenceIndex, 0),
         (DiscoveryArtifactKind::RegistrySeed, 0),
         (DiscoveryArtifactKind::DiscoveryManifest, 1),
@@ -1076,6 +1115,103 @@ fn run_sdk_agent(
         )
         .into());
     }
+    Ok(())
+}
+
+// ── Phase 1.5: Schema Translation (cross-DB) ──────────────────────────────────
+
+fn phase_schema_translation(
+    agent_config: &AgentConfig,
+    pipeline_config: &PipelineConfig,
+    artifacts_dir: &Path,
+    tasks_dir: &Path,
+    materialized: &mut BTreeMap<String, (String, String)>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let out_path = artifacts_dir.join("schema_migration_spec.json");
+    if out_path.exists() {
+        let json = std::fs::read_to_string(&out_path)?;
+        let hash = format!("sha256:{}", sha256_hex(json.as_bytes()));
+        materialized.insert(
+            "artifact.schema_migration_spec".into(),
+            ("artifacts/schema_migration_spec.json".into(), hash),
+        );
+        eprintln!("    schema_translation: skipped (artifact exists)");
+        return Ok(());
+    }
+
+    let db_inv_path = artifacts_dir.join("database_inventory.json");
+    let db_inventory_json = std::fs::read_to_string(&db_inv_path)
+        .map_err(|_| "schema_translation requires database_inventory.json from discovery phase")?;
+
+    let target_config_json = pipeline_config
+        .target_config
+        .as_ref()
+        .map(|tc| serde_json::to_string(tc).unwrap())
+        .unwrap_or_else(|| "{}".into());
+
+    let task_file = tasks_dir.join("schema_translation_task.md");
+    write_task_file(&task_file, &format!(
+r#"# Schema Translation Task
+
+## Goal
+Translate the SQLAlchemy database inventory to a MongoDB document design and write the result
+to `{out}`.
+
+## Inputs
+
+### database_inventory.json
+```json
+{db_inv}
+```
+
+### target_config
+```json
+{target_cfg}
+```
+
+## Output
+Write `{out}` with **exactly** this JSON schema (no markdown fences):
+```
+{{
+  "source_db": "<source_db>",
+  "target_db": "<target_db>",
+  "models": [
+    {{
+      "source_model": "<qualified.ClassName>",
+      "target_collection": "<collection_name>",
+      "field_mappings": [
+        {{"source_field": "<name>", "target_field": "<name>", "fk_strategy": "embed"|"reference"|null}}
+      ]
+    }}
+  ]
+}}
+```
+
+## Rules
+- Every model in database_inventory must appear in models[].
+- Every FK field (name ending in _id or listed in foreign_key_targets) must have a non-null fk_strategy.
+- Use "embed" for one-to-many relationships owned by the parent (inlined as arrays).
+- Use "reference" for shared / many-to-many relationships (store ObjectId).
+- Do not include any text outside the JSON object.
+"#,
+        out = out_path.display(),
+        db_inv = db_inventory_json,
+        target_cfg = target_config_json,
+    ))?;
+
+    run_sdk_agent(&task_file, agent_config)?;
+
+    let json = std::fs::read_to_string(&out_path)
+        .map_err(|_| "schema_translation agent did not write schema_migration_spec.json")?;
+    let hash = format!("sha256:{}", sha256_hex(json.as_bytes()));
+    eprintln!(
+        "    schema_translation: schema_migration_spec.json written ({} bytes)",
+        json.len()
+    );
+    materialized.insert(
+        "artifact.schema_migration_spec".into(),
+        ("artifacts/schema_migration_spec.json".into(), hash),
+    );
     Ok(())
 }
 

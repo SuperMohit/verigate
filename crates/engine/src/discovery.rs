@@ -6,12 +6,14 @@ use tree_sitter::{Node, Parser};
 use verigate_core::{
     ClassInventoryArtifact, ClassInventoryRecord, ConcurrencyInventoryArtifact,
     ConcurrencyInventoryRecord, ConcurrencyKind, CoverageRegistrySnapshot,
-    CrossReferenceIndexArtifact, CrossReferenceRecord, DiscoveryArtifactMetadata,
-    EndpointInventoryArtifact, EndpointInventoryRecord, ErrorPathInventoryArtifact,
-    ErrorPathInventoryRecord, ErrorPathKind, FileInventoryArtifact, FileInventoryRecord,
-    FunctionInventoryArtifact, FunctionInventoryRecord, OmissionCategory, RegistryEntity,
-    RegistryEntityId, RegistryEntityKind, RegistryPhase, RegistrySeedArtifact, RegistrySeedRecord,
-    RegistryStatus, SideEffectInventoryArtifact, SourceSpan, TraceLevel,
+    CrossReferenceIndexArtifact, CrossReferenceRecord, DatabaseInventoryArtifact,
+    DatabaseModelRecord, DatabaseQuerySiteRecord, DatabaseTransactionBoundaryRecord,
+    DiscoveryArtifactMetadata, EndpointInventoryArtifact, EndpointInventoryRecord,
+    ErrorPathInventoryArtifact, ErrorPathInventoryRecord, ErrorPathKind, FileInventoryArtifact,
+    FileInventoryRecord, FunctionInventoryArtifact, FunctionInventoryRecord, OmissionCategory,
+    OrmFramework, QuerySiteKind, RegistryEntity, RegistryEntityId, RegistryEntityKind,
+    RegistryPhase, RegistrySeedArtifact, RegistrySeedRecord, RegistryStatus,
+    SideEffectInventoryArtifact, SourceSpan, TraceLevel, TransactionBoundaryKind,
 };
 
 /// Deterministic configuration for Python file enumeration.
@@ -134,6 +136,7 @@ pub struct PythonAstExtractionOutput {
     pub error_path_inventory: ErrorPathInventoryArtifact,
     pub concurrency_inventory: ConcurrencyInventoryArtifact,
     pub implicit_behavior_inventory: ImplicitBehaviorInventory,
+    pub database_inventory: DatabaseInventoryArtifact,
 }
 
 /// Inputs for canonical cross-reference index construction.
@@ -548,11 +551,18 @@ impl PythonAstExtractor {
             }
             .normalized(),
             concurrency_inventory: ConcurrencyInventoryArtifact {
-                metadata,
+                metadata: metadata.clone(),
                 concurrency_sites: state.concurrency_sites,
             }
             .normalized(),
             implicit_behavior_inventory: state.implicit_behavior.normalized(),
+            database_inventory: DatabaseInventoryArtifact {
+                metadata,
+                models: state.database_models,
+                query_sites: state.query_sites,
+                transaction_boundaries: state.transaction_boundaries,
+            }
+            .normalized(),
         })
     }
 }
@@ -684,6 +694,9 @@ struct ExtractionState {
     error_paths: Vec<ErrorPathInventoryRecord>,
     concurrency_sites: Vec<ConcurrencyInventoryRecord>,
     implicit_behavior: ImplicitBehaviorInventory,
+    database_models: Vec<DatabaseModelRecord>,
+    query_sites: Vec<DatabaseQuerySiteRecord>,
+    transaction_boundaries: Vec<DatabaseTransactionBoundaryRecord>,
 }
 
 struct AstWalker<'a> {
@@ -744,13 +757,26 @@ impl<'a> AstWalker<'a> {
         }
 
         self.state.classes.push(ClassInventoryRecord {
-            class_id,
-            qualified_name,
+            class_id: class_id.clone(),
+            qualified_name: qualified_name.clone(),
             span: to_span(node, self.file_path),
-            base_types,
+            base_types: base_types.clone(),
             method_ids,
             decorator_names,
         });
+
+        if let Some(orm) = detect_orm_from_bases(&base_types) {
+            let (column_names, foreign_key_targets) =
+                extract_orm_columns(definition, self.source);
+            self.state.database_models.push(DatabaseModelRecord {
+                model_id: format!("model:{}", qualified_name),
+                qualified_name,
+                column_names,
+                foreign_key_targets,
+                orm,
+                span: to_span(node, self.file_path),
+            });
+        }
     }
 
     fn extract_function_like(
@@ -885,6 +911,16 @@ impl<'a> AstWalker<'a> {
                 self.file_path,
                 first_named_child_text(node, self.source),
             )),
+            "call" => {
+                self.extract_db_call(node, function_id);
+                // Recurse into arguments for nested db calls.
+                if let Some(args) = node.child_by_field_name("arguments") {
+                    let mut cursor = args.walk();
+                    for child in args.named_children(&mut cursor) {
+                        self.walk_function_body_node(child, function_id);
+                    }
+                }
+            }
             _ => {
                 let mut cursor = node.walk();
                 for child in node.named_children(&mut cursor) {
@@ -898,6 +934,78 @@ impl<'a> AstWalker<'a> {
             for child in node.named_children(&mut cursor) {
                 self.walk_function_body_node(child, function_id);
             }
+        }
+    }
+
+    fn extract_db_call(&mut self, call_node: Node<'_>, function_id: &str) {
+        let Some(func_node) = call_node.child_by_field_name("function") else {
+            return;
+        };
+        let func_text = normalize_expression_text(func_node, self.source);
+        let lower = func_text.to_ascii_lowercase();
+
+        // Transaction boundary detection.
+        if let Some(kind) = db_transaction_boundary_kind(&lower) {
+            self.state
+                .transaction_boundaries
+                .push(DatabaseTransactionBoundaryRecord {
+                    boundary_id: format!(
+                        "txn:{}:{}:{}",
+                        function_id,
+                        call_node.start_position().row + 1,
+                        txn_kind_tag(kind)
+                    ),
+                    kind,
+                    owning_function_id: Some(function_id.to_owned()),
+                    span: to_span(call_node, self.file_path),
+                });
+            return;
+        }
+
+        // Raw SQL detection: `session.execute(text(...))` or `cursor.execute("SELECT ...")`.
+        if lower.ends_with(".execute") || lower.ends_with("execute") {
+            if let Some(args) = call_node.child_by_field_name("arguments") {
+                let first_arg = args
+                    .named_children(&mut args.walk())
+                    .next()
+                    .map(|n| normalize_expression_text(n, self.source))
+                    .unwrap_or_default();
+                let is_raw = first_arg.starts_with('"')
+                    || first_arg.starts_with('\'')
+                    || first_arg.to_ascii_lowercase().starts_with("text(")
+                    || first_arg.to_ascii_lowercase().starts_with("db.text(");
+                if is_raw {
+                    let target = sql_target_from_raw(&first_arg);
+                    self.state.query_sites.push(DatabaseQuerySiteRecord {
+                        query_site_id: format!(
+                            "qsite:{}:{}:raw_sql",
+                            function_id,
+                            call_node.start_position().row + 1
+                        ),
+                        kind: QuerySiteKind::RawSql,
+                        owning_function_id: Some(function_id.to_owned()),
+                        target_name: target,
+                        span: to_span(call_node, self.file_path),
+                    });
+                    return;
+                }
+            }
+        }
+
+        // ORM query site detection.
+        if is_orm_query_call(&lower) {
+            let target = orm_target_from_call_text(&func_text);
+            self.state.query_sites.push(DatabaseQuerySiteRecord {
+                query_site_id: format!(
+                    "qsite:{}:{}:orm_query",
+                    function_id,
+                    call_node.start_position().row + 1
+                ),
+                kind: QuerySiteKind::OrmQuery,
+                owning_function_id: Some(function_id.to_owned()),
+                target_name: target,
+                span: to_span(call_node, self.file_path),
+            });
         }
     }
 }
@@ -1210,6 +1318,209 @@ fn to_span(node: Node<'_>, file_path: &str) -> SourceSpan {
     }
 }
 
+// ── Database ORM detection helpers ───────────────────────────────────────────
+
+/// Returns `Some(OrmFramework)` if any base type matches a known ORM model pattern.
+fn detect_orm_from_bases(base_types: &[String]) -> Option<OrmFramework> {
+    for base in base_types {
+        let lower = base.to_ascii_lowercase();
+        if lower.contains("db.model")
+            || lower.contains("declarativebase")
+            || lower.contains("base")
+            || lower == "model"
+        {
+            return Some(OrmFramework::SqlAlchemy);
+        }
+        if lower.contains("models.model") || lower.contains("django.db") {
+            return Some(OrmFramework::DjangoOrm);
+        }
+        if lower.contains("peewee") || lower.contains("model") && lower.contains("peewee") {
+            return Some(OrmFramework::Peewee);
+        }
+    }
+    None
+}
+
+/// Walks the class body to extract column names and FK targets from SQLAlchemy-style declarations.
+///
+/// Recognises:
+/// - `col = db.Column(...)` / `col = Column(...)`
+/// - `col = db.relationship('Target', ...)` — `Target` goes into `foreign_key_targets`
+/// - `col = db.ForeignKey('table.col')` directly as argument inside Column
+fn extract_orm_columns(class_def: Node<'_>, source: &str) -> (Vec<String>, Vec<String>) {
+    let mut column_names = Vec::new();
+    let mut fk_targets = Vec::new();
+
+    let Some(body) = class_def.child_by_field_name("body") else {
+        return (column_names, fk_targets);
+    };
+
+    let mut cursor = body.walk();
+    for stmt in body.named_children(&mut cursor) {
+        // `assignment` or `expression_statement` wrapping an assignment.
+        let assignment = if stmt.kind() == "assignment" {
+            stmt
+        } else if stmt.kind() == "expression_statement" {
+            let Some(inner) = stmt
+                .named_children(&mut stmt.walk())
+                .find(|n| n.kind() == "assignment")
+            else {
+                continue;
+            };
+            inner
+        } else {
+            continue;
+        };
+
+        let Some(target) = assignment.child_by_field_name("left") else {
+            continue;
+        };
+        let col_name = normalize_expression_text(target, source);
+        // Skip dunder / private class vars.
+        if col_name.starts_with('_') || col_name.contains('.') {
+            continue;
+        }
+
+        let Some(value) = assignment.child_by_field_name("right") else {
+            continue;
+        };
+        let value_text = normalize_expression_text(value, source);
+        let value_lower = value_text.to_ascii_lowercase();
+
+        if value_lower.contains("column(") || value_lower.contains("db.column(") {
+            column_names.push(col_name);
+            // Look for ForeignKey inside the Column call.
+            if let Some(fk) = extract_foreign_key_target(&value_text) {
+                fk_targets.push(fk);
+            }
+        } else if value_lower.contains("relationship(") || value_lower.contains("db.relationship(")
+        {
+            // relationship('ModelName', ...) → FK target.
+            if let Some(target_model) = extract_relationship_target(&value_text) {
+                fk_targets.push(target_model);
+            }
+        }
+    }
+
+    column_names.sort();
+    fk_targets.sort();
+    fk_targets.dedup();
+    (column_names, fk_targets)
+}
+
+/// Extracts the table name from `db.ForeignKey('table.column')` text.
+fn extract_foreign_key_target(column_text: &str) -> Option<String> {
+    let lower = column_text.to_ascii_lowercase();
+    let fk_start = lower.find("foreignkey(")?;
+    let after = &column_text[fk_start + "foreignkey(".len()..];
+    // Strip leading whitespace and quote.
+    let after = after.trim_start();
+    let quote = after.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let inner = &after[1..];
+    let end = inner.find(quote)?;
+    let ref_spec = &inner[..end]; // e.g. "users.id" or "users"
+    Some(ref_spec.split('.').next().unwrap_or(ref_spec).to_owned())
+}
+
+/// Extracts the model name from `db.relationship('ModelName', ...)` text.
+fn extract_relationship_target(rel_text: &str) -> Option<String> {
+    let lower = rel_text.to_ascii_lowercase();
+    let rel_start = lower.find("relationship(")?;
+    let after = &rel_text[rel_start + "relationship(".len()..];
+    let after = after.trim_start();
+    let quote = after.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let inner = &after[1..];
+    let end = inner.find(quote)?;
+    Some(inner[..end].to_owned())
+}
+
+/// Returns the `TransactionBoundaryKind` if the call text matches a known transaction boundary.
+fn db_transaction_boundary_kind(lower_call_text: &str) -> Option<TransactionBoundaryKind> {
+    if lower_call_text.ends_with(".commit") || lower_call_text.ends_with("session.commit") {
+        Some(TransactionBoundaryKind::Commit)
+    } else if lower_call_text.ends_with(".rollback")
+        || lower_call_text.ends_with("session.rollback")
+    {
+        Some(TransactionBoundaryKind::Rollback)
+    } else if lower_call_text.ends_with(".flush") || lower_call_text.ends_with("session.flush") {
+        Some(TransactionBoundaryKind::Flush)
+    } else if lower_call_text.ends_with(".begin") || lower_call_text.ends_with("session.begin") {
+        Some(TransactionBoundaryKind::Begin)
+    } else {
+        None
+    }
+}
+
+fn txn_kind_tag(kind: TransactionBoundaryKind) -> &'static str {
+    match kind {
+        TransactionBoundaryKind::Commit => "commit",
+        TransactionBoundaryKind::Rollback => "rollback",
+        TransactionBoundaryKind::Begin => "begin",
+        TransactionBoundaryKind::Flush => "flush",
+    }
+}
+
+/// Returns `true` when the lowercased call text looks like an ORM query (not a transaction op).
+fn is_orm_query_call(lower: &str) -> bool {
+    // Common ORM query patterns: db.session.query(...), Model.query.filter(...),
+    // db.session.get(...), session.add(...), session.delete(...)
+    (lower.contains("session.query")
+        || lower.contains(".query.filter")
+        || lower.contains(".query.all")
+        || lower.contains(".query.first")
+        || lower.contains(".query.one")
+        || lower.contains(".query.get")
+        || lower.contains(".query.count")
+        || lower.contains("session.get")
+        || lower.contains("session.add")
+        || lower.contains("session.delete")
+        || lower.contains("session.merge")
+        || lower.contains("session.bulk_save")
+        || lower.contains("session.bulk_insert"))
+        && !lower.ends_with(".commit")
+        && !lower.ends_with(".rollback")
+        && !lower.ends_with(".flush")
+        && !lower.ends_with(".begin")
+}
+
+/// Heuristically extracts the model/table name from an ORM call expression text.
+fn orm_target_from_call_text(func_text: &str) -> Option<String> {
+    // `User.query.filter` → "User"
+    // `db.session.query(User)` → caller already has the function; target from arguments
+    // Best effort: take the first `.`-separated segment that starts with uppercase.
+    for segment in func_text.split('.') {
+        let trimmed = segment.trim();
+        if !trimmed.is_empty() && trimmed.chars().next().map(|c| c.is_uppercase()).unwrap_or(false)
+        {
+            return Some(trimmed.to_owned());
+        }
+    }
+    None
+}
+
+/// Tries to extract a table name from raw SQL string text.
+fn sql_target_from_raw(sql_text: &str) -> Option<String> {
+    let upper = sql_text.to_ascii_uppercase();
+    // Look for "FROM tablename" pattern.
+    if let Some(pos) = upper.find("FROM ") {
+        let after = sql_text[pos + 5..].trim();
+        let end = after
+            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ')')
+            .unwrap_or(after.len());
+        let name = after[..end].trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+        if !name.is_empty() {
+            return Some(name.to_owned());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1360,6 +1671,100 @@ def sync_users():
                 .background_job_function_ids,
             vec!["function:service.api.sync_users"]
         );
+    }
+
+    #[test]
+    fn tree_sitter_extractor_detects_sqlalchemy_models_and_db_calls() {
+        let fixture = TempFixture::new("python-db-extractor");
+        fixture.write_file(
+            "app/models.py",
+            r#"
+from flask_sqlalchemy import SQLAlchemy
+
+db = SQLAlchemy()
+
+class User(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    email = db.Column(db.String(120), unique=True)
+    role_id = db.Column(db.Integer, db.ForeignKey('roles.id'))
+    role = db.relationship('Role', backref='users')
+
+class Post(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    body = db.Column(db.Text)
+    author_id = db.Column(db.Integer, db.ForeignKey('users.id'))
+"#,
+        );
+        fixture.write_file(
+            "app/views.py",
+            r#"
+def get_user(user_id):
+    user = db.session.query(User).filter_by(id=user_id).first()
+    return user
+
+def create_user(email):
+    user = User(email=email)
+    db.session.add(user)
+    db.session.commit()
+
+def delete_user(user_id):
+    user = db.session.get(User, user_id)
+    db.session.delete(user)
+    db.session.commit()
+
+def raw_query():
+    result = db.session.execute("SELECT * FROM users WHERE active=1")
+    return result.fetchall()
+"#,
+        );
+
+        let file_inventory = PythonFileEnumerator::enumerate(&PythonFileEnumerationInput {
+            root_dir: fixture.root.clone(),
+            extractor_version: "python-enumerator@1".into(),
+            input_hash: "sha256:fixture".into(),
+        })
+        .unwrap();
+
+        let output = PythonAstExtractor::extract(&PythonAstExtractionInput {
+            root_dir: fixture.root.clone(),
+            file_inventory,
+            extractor_version: "python-tree-sitter@1".into(),
+            input_hash: "sha256:fixture".into(),
+        })
+        .unwrap();
+
+        let db_inv = &output.database_inventory;
+
+        // Two ORM models detected.
+        assert_eq!(db_inv.models.len(), 2, "expected User and Post models");
+        let user_model = db_inv
+            .models
+            .iter()
+            .find(|m| m.qualified_name == "app.models.User")
+            .expect("User model not found");
+        assert!(user_model.column_names.contains(&"id".to_owned()));
+        assert!(user_model.column_names.contains(&"email".to_owned()));
+        assert!(user_model.foreign_key_targets.contains(&"roles".to_owned()));
+        assert!(user_model.foreign_key_targets.contains(&"Role".to_owned()));
+        assert_eq!(user_model.orm, OrmFramework::SqlAlchemy);
+
+        // ORM query sites and transaction boundaries.
+        assert!(
+            !db_inv.query_sites.is_empty(),
+            "expected ORM query sites from views.py"
+        );
+        assert!(
+            !db_inv.transaction_boundaries.is_empty(),
+            "expected commit boundaries from views.py"
+        );
+        assert!(db_inv
+            .transaction_boundaries
+            .iter()
+            .any(|t| matches!(t.kind, TransactionBoundaryKind::Commit)));
+        assert!(db_inv
+            .query_sites
+            .iter()
+            .any(|q| matches!(q.kind, QuerySiteKind::RawSql)));
     }
 
     #[test]

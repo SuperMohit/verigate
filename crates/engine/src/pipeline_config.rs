@@ -15,6 +15,20 @@ use verigate_core::GraphSnapshot;
 
 use crate::AgentConfig;
 
+/// Cross-database migration target configuration.
+///
+/// When present, the pipeline includes a `schema_translation` phase that reads
+/// `database_inventory.json` and produces `schema_migration_spec.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetConfig {
+    /// Source database technology (e.g. `"postgresql"`, `"mysql"`, `"sqlite"`).
+    pub source_db: String,
+    /// Target database technology (e.g. `"mongodb"`, `"dynamodb"`, `"firestore"`).
+    pub target_db: String,
+    /// ORM used in the source project (e.g. `"sqlalchemy"`, `"django_orm"`).
+    pub source_orm: String,
+}
+
 /// Full pipeline definition including optional agent configs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PipelineConfig {
@@ -26,6 +40,10 @@ pub struct PipelineConfig {
     /// Nodes without an entry here fall back to stub / no-op behaviour.
     #[serde(default)]
     pub agent_configs: BTreeMap<String, AgentConfig>,
+    /// Optional cross-DB migration target. When absent the pipeline performs an
+    /// in-kind migration (same database technology).
+    #[serde(default)]
+    pub target_config: Option<TargetConfig>,
 }
 
 impl PipelineConfig {
@@ -40,6 +58,7 @@ impl From<GraphSnapshot> for PipelineConfig {
         Self {
             snapshot,
             agent_configs: BTreeMap::new(),
+            target_config: None,
         }
     }
 }
@@ -60,6 +79,38 @@ mod tests {
         }"#;
         let config: PipelineConfig = serde_json::from_str(json).unwrap();
         assert!(config.agent_configs.is_empty());
+        assert!(config.target_config.is_none());
+    }
+
+    #[test]
+    fn pipeline_config_deserializes_target_config() {
+        let json = r#"{
+            "nodes": [],
+            "dependency_edges": [],
+            "lineage_edges": [],
+            "artifacts": [],
+            "gates": [],
+            "target_config": {
+                "source_db": "postgresql",
+                "target_db": "mongodb",
+                "source_orm": "sqlalchemy"
+            }
+        }"#;
+        let config: PipelineConfig = serde_json::from_str(json).unwrap();
+        let tc = config.target_config.unwrap();
+        assert_eq!(tc.source_db, "postgresql");
+        assert_eq!(tc.target_db, "mongodb");
+        assert_eq!(tc.source_orm, "sqlalchemy");
+    }
+
+    #[test]
+    fn schema_translation_phase_round_trips_through_json() {
+        use verigate_core::WorkflowPhase;
+        let phase = WorkflowPhase::SchemaTranslation;
+        let json = serde_json::to_string(&phase).unwrap();
+        let decoded: WorkflowPhase = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, WorkflowPhase::SchemaTranslation);
+        assert_eq!(json, "\"SCHEMA_TRANSLATION\"");
     }
 
     #[test]
@@ -116,6 +167,7 @@ mod tests {
                 gates: vec![],
             },
             agent_configs,
+            target_config: None,
         };
 
         let json = serde_json::to_string(&config).unwrap();

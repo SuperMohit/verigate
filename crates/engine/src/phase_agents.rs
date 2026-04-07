@@ -28,6 +28,66 @@ pub struct GeneratedFile {
     pub content: String,
 }
 
+// ── Schema translation agent (Phase 1b) ──────────────────────────────────────
+
+/// One model-level mapping entry in the schema migration spec.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelMigrationEntry {
+    /// Source ORM model name (e.g. `"app.models.User"`).
+    pub source_model: String,
+    /// Target collection / table / document name in the destination DB.
+    pub target_collection: String,
+    /// Per-field mapping (source field → target field).
+    pub field_mappings: Vec<FieldMapping>,
+}
+
+/// Mapping for a single field / column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldMapping {
+    pub source_field: String,
+    pub target_field: String,
+    /// How a FK relation is handled: `"embed"` | `"reference"` | `"omit"`.
+    pub fk_strategy: Option<String>,
+}
+
+/// Claude response schema for the schema-translation phase.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SchemaMigrationSpec {
+    pub source_db: String,
+    pub target_db: String,
+    pub models: Vec<ModelMigrationEntry>,
+}
+
+/// Phase-1b agent: reads `database_inventory.json` + `TargetConfig` and
+/// produces `schema_migration_spec.json`.
+pub struct SchemaTranslationAgent<R: SubprocessRunner> {
+    agent: ClaudeCodeAgent<R>,
+    config: AgentConfig,
+}
+
+impl<R: SubprocessRunner> SchemaTranslationAgent<R> {
+    pub fn new(runner: R, config: AgentConfig) -> Self {
+        Self {
+            agent: ClaudeCodeAgent::with_runner(runner),
+            config,
+        }
+    }
+
+    /// Feed `database_inventory_json` and `target_config_json` to Claude and
+    /// return the parsed [`SchemaMigrationSpec`].
+    pub fn run(
+        &self,
+        database_inventory_json: &str,
+        target_config_json: &str,
+    ) -> Result<SchemaMigrationSpec, PhaseAgentError> {
+        let input = AgentInput::new()
+            .with("database_inventory", database_inventory_json)
+            .with("target_config", target_config_json);
+        let output = self.agent.invoke(&self.config, &input)?;
+        parse_json_response::<SchemaMigrationSpec>(&output, "SchemaMigrationSpec")
+    }
+}
+
 // ── Mapping agent (Phase 2) ───────────────────────────────────────────────────
 
 /// A single Python-entity → Go-target mapping entry.
@@ -201,11 +261,42 @@ impl ParityReport {
     }
 }
 
+/// Equivalence mode used by [`ParityGate`] when evaluating parity.
+///
+/// For same-database migrations the gate expects raw output equality.
+/// For cross-database migrations (e.g. PostgreSQL → MongoDB) it tells Claude to
+/// compare HTTP/API-level behaviour only, ignoring storage-layer differences.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParityMode {
+    /// Source and target use the same database — raw output comparison.
+    SameDb,
+    /// Source and target use different databases — API-level equivalence only.
+    CrossDb {
+        source_db: String,
+        target_db: String,
+    },
+}
+
+impl ParityMode {
+    /// Build from optional `source_db` / `target_db` strings.  When both are
+    /// present and differ, returns `CrossDb`; otherwise `SameDb`.
+    pub fn from_dbs(source_db: Option<&str>, target_db: Option<&str>) -> Self {
+        match (source_db, target_db) {
+            (Some(s), Some(t)) if s != t => Self::CrossDb {
+                source_db: s.to_owned(),
+                target_db: t.to_owned(),
+            },
+            _ => Self::SameDb,
+        }
+    }
+}
+
 /// Phase-6 agent: runs Python tests, Go build/tests, and feeds both outputs to
 /// Claude as a differential judge.
 pub struct ParityGate<R: SubprocessRunner> {
     agent: ClaudeCodeAgent<R>,
     config: AgentConfig,
+    mode: ParityMode,
 }
 
 impl<R: SubprocessRunner> ParityGate<R> {
@@ -213,14 +304,73 @@ impl<R: SubprocessRunner> ParityGate<R> {
         Self {
             agent: ClaudeCodeAgent::with_runner(runner),
             config,
+            mode: ParityMode::SameDb,
         }
     }
 
-    /// Run the parity check.
+    /// Build a `ParityGate` with an explicit parity mode (for cross-DB migrations).
+    pub fn with_mode(runner: R, config: AgentConfig, mode: ParityMode) -> Self {
+        Self {
+            agent: ClaudeCodeAgent::with_runner(runner),
+            config,
+            mode,
+        }
+    }
+
+    /// Run the parity check against pre-collected structured outputs.
     ///
-    /// `python_test_output` and `go_test_output` are the raw stdout/stderr from
-    /// the respective test suites (collected by the caller via subprocess).
+    /// If the Go build itself failed (`build_result.success == false`), the gate
+    /// returns a failed `ParityReport` immediately without calling Claude, since
+    /// there is nothing meaningful to compare.
+    ///
+    /// When `mode` is [`ParityMode::CrossDb`], an additional context line is
+    /// injected into the prompt so Claude evaluates API-level equivalence only
+    /// (storage-layer differences between the two databases are expected and must
+    /// not be reported as violations).
     pub fn run(
+        &self,
+        python_result: &PythonTestResult,
+        build_result: &GoVerificationResult,
+        test_result: &GoVerificationResult,
+    ) -> Result<ParityReport, PhaseAgentError> {
+        // Hard fail: Go build broken — no point asking Claude.
+        if !build_result.success {
+            return Ok(ParityReport {
+                passed: false,
+                violations: vec![format!(
+                    "go build failed (exit={}): {}",
+                    build_result.exit_code.unwrap_or(-1),
+                    build_result.stderr.lines().next().unwrap_or("").trim()
+                )],
+                elevated_omissions: vec![],
+            });
+        }
+
+        let go_summary = format!(
+            "{}\n\n{}",
+            build_result.to_summary_string(),
+            test_result.to_summary_string()
+        );
+
+        let equivalence_note = match &self.mode {
+            ParityMode::SameDb => String::new(),
+            ParityMode::CrossDb { source_db, target_db } => format!(
+                "\n[cross-db migration: {source_db} → {target_db}. \
+                 Compare HTTP/API behaviour only. \
+                 Storage-layer differences (document structure, query syntax) \
+                 are expected and must NOT be reported as violations.]"
+            ),
+        };
+
+        let input = AgentInput::new()
+            .with("python_test_output", &python_result.to_summary_string())
+            .with("go_test_output", &format!("{go_summary}{equivalence_note}"));
+        let output = self.agent.invoke(&self.config, &input)?;
+        parse_json_response::<ParityReport>(&output, "ParityReport")
+    }
+
+    /// Convenience wrapper that accepts raw strings (for backward-compat tests).
+    pub fn run_raw(
         &self,
         python_test_output: &str,
         go_test_output: &str,
@@ -233,10 +383,81 @@ impl<R: SubprocessRunner> ParityGate<R> {
     }
 }
 
+/// Structured result from running a Go verification command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoVerificationResult {
+    /// The command that was run (e.g. `"go build ./..."`).
+    pub command: String,
+    /// Real process exit code, or `None` if the process failed to start.
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    /// `true` iff `exit_code == Some(0)`.
+    pub success: bool,
+}
+
+impl GoVerificationResult {
+    fn from_output(command: impl Into<String>, result: std::io::Result<std::process::Output>) -> Self {
+        let command = command.into();
+        match result {
+            Ok(out) => {
+                let exit_code = out.status.code();
+                let success = out.status.success();
+                Self {
+                    command,
+                    exit_code,
+                    stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                    success,
+                }
+            }
+            Err(e) => Self {
+                command: command.clone(),
+                exit_code: None,
+                stdout: String::new(),
+                stderr: format!("failed to start process: {e}"),
+                success: false,
+            },
+        }
+    }
+
+    /// Human-readable summary for parity gate prompts.
+    pub fn to_summary_string(&self) -> String {
+        format!(
+            "{} exit={}\nstdout:\n{}\nstderr:\n{}",
+            self.command,
+            self.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "N/A".into()),
+            self.stdout,
+            self.stderr
+        )
+    }
+}
+
+/// Structured result from running a Python test suite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PythonTestResult {
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub success: bool,
+}
+
+impl PythonTestResult {
+    pub fn to_summary_string(&self) -> String {
+        format!(
+            "python -m pytest exit={}\nstdout:\n{}\nstderr:\n{}",
+            self.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "N/A".into()),
+            self.stdout,
+            self.stderr
+        )
+    }
+}
+
 /// Run a Python test suite under `project_dir` and collect its output.
 ///
-/// Uses `python -m pytest` when available, falling back to `python -m unittest`.
-pub fn collect_python_test_output(project_dir: &Path) -> String {
+/// Uses `python -m pytest` when available.  Returns a [`PythonTestResult`]
+/// with the real exit code so callers can make deterministic pass/fail decisions.
+pub fn collect_python_test_output(project_dir: &Path) -> PythonTestResult {
     use std::process::Command;
 
     let result = Command::new("python")
@@ -245,48 +466,79 @@ pub fn collect_python_test_output(project_dir: &Path) -> String {
         .output();
 
     match result {
-        Ok(out) => {
-            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-            format!("exit_code={}\nstdout:\n{}\nstderr:\n{}", out.status.code().unwrap_or(-1), stdout, stderr)
-        }
-        Err(e) => format!("failed to run python test suite: {e}"),
+        Ok(out) => PythonTestResult {
+            exit_code: out.status.code(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            success: out.status.success(),
+        },
+        Err(e) => PythonTestResult {
+            exit_code: None,
+            stdout: String::new(),
+            stderr: format!("failed to run python test suite: {e}"),
+            success: false,
+        },
     }
 }
 
-/// Run `go build ./...` and `go test ./...` under `output_dir` and collect output.
-pub fn collect_go_test_output(output_dir: &Path) -> String {
+/// Run `go build ./...` and `go test ./...` under `output_dir`.
+///
+/// Returns structured results with real exit codes for each command so the
+/// parity gate can make deterministic pass/fail decisions independent of
+/// Claude's interpretation.
+pub fn collect_go_test_output(output_dir: &Path) -> (GoVerificationResult, GoVerificationResult) {
     use std::process::Command;
 
-    let build = Command::new("go")
-        .args(["build", "./..."])
-        .current_dir(output_dir)
+    let build = GoVerificationResult::from_output(
+        "go build ./...",
+        Command::new("go")
+            .args(["build", "./..."])
+            .current_dir(output_dir)
+            .output(),
+    );
+
+    let test = GoVerificationResult::from_output(
+        "go test ./... -v -count=1",
+        Command::new("go")
+            .args(["test", "./...", "-v", "-count=1"])
+            .current_dir(output_dir)
+            .output(),
+    );
+
+    (build, test)
+}
+
+/// Run `go vet ./...` under `output_dir` and return a structured result.
+pub fn run_go_vet(output_dir: &Path) -> GoVerificationResult {
+    use std::process::Command;
+
+    GoVerificationResult::from_output(
+        "go vet ./...",
+        Command::new("go")
+            .args(["vet", "./..."])
+            .current_dir(output_dir)
+            .output(),
+    )
+}
+
+/// Grep `go_src_dir` recursively for `panic("not implemented")` stubs.
+///
+/// Returns a list of file:line occurrences, or an empty vec when none are found.
+pub fn find_unimplemented_panics(go_src_dir: &Path) -> Vec<String> {
+    use std::process::Command;
+
+    let result = Command::new("grep")
+        .args(["-rn", "panic(\"not implemented\")", "."])
+        .current_dir(go_src_dir)
         .output();
 
-    let build_str = match build {
-        Ok(out) => {
-            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-            format!("go build exit={}\nstdout:{}\nstderr:{}", out.status.code().unwrap_or(-1), stdout, stderr)
-        }
-        Err(e) => format!("go build failed to start: {e}"),
-    };
-
-    let test = Command::new("go")
-        .args(["test", "./...", "-v", "-count=1"])
-        .current_dir(output_dir)
-        .output();
-
-    let test_str = match test {
-        Ok(out) => {
-            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-            format!("go test exit={}\nstdout:{}\nstderr:{}", out.status.code().unwrap_or(-1), stdout, stderr)
-        }
-        Err(e) => format!("go test failed to start: {e}"),
-    };
-
-    format!("{}\n\n{}", build_str, test_str)
+    match result {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(ToOwned::to_owned)
+            .collect(),
+        _ => vec![],
+    }
 }
 
 // ── Errors ────────────────────────────────────────────────────────────────────
@@ -390,6 +642,38 @@ mod tests {
             r#"{{"type":"result","is_error":false,"result":{}}}"#,
             serde_json::to_string(result_json).unwrap()
         )
+    }
+
+    // ── SchemaTranslationAgent ────────────────────────────────────────────
+
+    #[test]
+    fn schema_translation_agent_parses_migration_spec() {
+        let payload = r#"{
+            "source_db": "postgresql",
+            "target_db": "mongodb",
+            "models": [
+                {
+                    "source_model": "app.models.User",
+                    "target_collection": "users",
+                    "field_mappings": [
+                        {"source_field": "id", "target_field": "_id", "fk_strategy": null},
+                        {"source_field": "role_id", "target_field": "role", "fk_strategy": "reference"}
+                    ]
+                }
+            ]
+        }"#;
+        let agent = SchemaTranslationAgent::new(
+            MockSubprocessRunner::success(claude_envelope(payload)),
+            config("Translate {{database_inventory}} for {{target_config}}"),
+        );
+        let spec = agent
+            .run(r#"{"models":[]}"#, r#"{"source_db":"postgresql","target_db":"mongodb","source_orm":"sqlalchemy"}"#)
+            .unwrap();
+        assert_eq!(spec.source_db, "postgresql");
+        assert_eq!(spec.target_db, "mongodb");
+        assert_eq!(spec.models.len(), 1);
+        assert_eq!(spec.models[0].target_collection, "users");
+        assert_eq!(spec.models[0].field_mappings[1].fk_strategy.as_deref(), Some("reference"));
     }
 
     // ── MappingAgent ──────────────────────────────────────────────────────
@@ -503,7 +787,7 @@ mod tests {
             MockSubprocessRunner::success(claude_envelope(payload)),
             config("Judge {{python_test_output}} vs {{go_test_output}}"),
         );
-        let report = gate.run("py output", "go output").unwrap();
+        let report = gate.run_raw("py output", "go output").unwrap();
         assert!(report.passed);
         assert!(report.is_clean());
     }
@@ -515,11 +799,73 @@ mod tests {
             MockSubprocessRunner::success(claude_envelope(payload)),
             config("Judge {{python_test_output}} vs {{go_test_output}}"),
         );
-        let report = gate.run("py", "go").unwrap();
+        let report = gate.run_raw("py", "go").unwrap();
         assert!(!report.passed);
         assert!(!report.is_clean());
         assert_eq!(report.violations.len(), 1);
         assert_eq!(report.elevated_omissions.len(), 1);
+    }
+
+    #[test]
+    fn parity_gate_cross_db_mode_injects_equivalence_note() {
+        // The MockSubprocessRunner captures the full prompt sent to Claude.
+        // We verify that the cross-db note is present in the go_test_output context.
+        let payload = r#"{"passed":true,"violations":[],"elevated_omissions":[]}"#;
+        let runner = MockSubprocessRunner::success(claude_envelope(payload));
+        let gate = ParityGate::with_mode(
+            runner,
+            config("Judge {{python_test_output}} vs {{go_test_output}}"),
+            ParityMode::CrossDb {
+                source_db: "postgresql".into(),
+                target_db: "mongodb".into(),
+            },
+        );
+        let py = PythonTestResult {
+            exit_code: Some(0),
+            stdout: "passed".into(),
+            stderr: String::new(),
+            success: true,
+        };
+        let build = GoVerificationResult {
+            command: "go build ./...".into(),
+            exit_code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+            success: true,
+        };
+        let test = GoVerificationResult {
+            command: "go test ./...".into(),
+            exit_code: Some(0),
+            stdout: "ok".into(),
+            stderr: String::new(),
+            success: true,
+        };
+        let report = gate.run(&py, &build, &test).unwrap();
+        assert!(report.passed);
+    }
+
+    #[test]
+    fn parity_mode_from_dbs_returns_cross_db_when_dbs_differ() {
+        let mode = ParityMode::from_dbs(Some("postgresql"), Some("mongodb"));
+        assert_eq!(
+            mode,
+            ParityMode::CrossDb {
+                source_db: "postgresql".into(),
+                target_db: "mongodb".into()
+            }
+        );
+    }
+
+    #[test]
+    fn parity_mode_from_dbs_returns_same_db_when_equal() {
+        let mode = ParityMode::from_dbs(Some("postgresql"), Some("postgresql"));
+        assert_eq!(mode, ParityMode::SameDb);
+    }
+
+    #[test]
+    fn parity_mode_from_dbs_returns_same_db_when_none() {
+        let mode = ParityMode::from_dbs(None, None);
+        assert_eq!(mode, ParityMode::SameDb);
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────

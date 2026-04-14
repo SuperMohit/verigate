@@ -541,6 +541,374 @@ pub fn find_unimplemented_panics(go_src_dir: &Path) -> Vec<String> {
     }
 }
 
+// ── Static analysis tool runners ─────────────────────────────────────────────
+
+use verigate_core::{FindingSeverity, StaticAnalysisFinding, StaticAnalysisReport};
+
+/// Run `bandit -r . -f json` on `source_dir` and return a structured report.
+pub fn run_bandit(source_dir: &Path) -> StaticAnalysisReport {
+    use std::process::Command;
+
+    let result = Command::new("bandit")
+        .args(["-r", ".", "-f", "json"])
+        .current_dir(source_dir)
+        .output();
+
+    match result {
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            parse_bandit_json(&text)
+        }
+        Err(e) => StaticAnalysisReport {
+            tool: "bandit".into(),
+            success: false,
+            findings: vec![StaticAnalysisFinding {
+                rule: "TOOL_UNAVAILABLE".into(),
+                message: format!("bandit could not be started: {e}"),
+                severity: FindingSeverity::Warning,
+                file_path: None,
+                line: None,
+            }],
+            type_coverage_pct: None,
+        },
+    }
+}
+
+fn parse_bandit_json(json: &str) -> StaticAnalysisReport {
+    let mut findings = Vec::new();
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(json) {
+        if let Some(results) = v.get("results").and_then(|r| r.as_array()) {
+            for r in results {
+                let rule = r
+                    .get("test_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("UNKNOWN")
+                    .to_owned();
+                let message = r
+                    .get("issue_text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                let severity_str = r
+                    .get("issue_severity")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("LOW");
+                let severity = match severity_str.to_ascii_uppercase().as_str() {
+                    "HIGH" => FindingSeverity::High,
+                    "MEDIUM" => FindingSeverity::Medium,
+                    _ => FindingSeverity::Info,
+                };
+                let file_path = r
+                    .get("filename")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned);
+                let line = r
+                    .get("line_number")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as u32);
+                findings.push(StaticAnalysisFinding { rule, message, severity, file_path, line });
+            }
+        }
+    }
+    StaticAnalysisReport {
+        tool: "bandit".into(),
+        success: true,
+        findings,
+        type_coverage_pct: None,
+    }
+}
+
+/// Run `mypy . --ignore-missing-imports` on `source_dir` and return a structured report.
+pub fn run_mypy(source_dir: &Path) -> StaticAnalysisReport {
+    use std::process::Command;
+
+    let result = Command::new("mypy")
+        .args([".", "--ignore-missing-imports"])
+        .current_dir(source_dir)
+        .output();
+
+    match result {
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            let mut findings = Vec::new();
+            let mut coverage_pct: Option<u32> = None;
+
+            for line in stdout.lines() {
+                // mypy outputs `<file>:<line>: error: <msg>` or `Found N errors`
+                if line.contains(": error: ") || line.contains(": note: ") {
+                    let severity = if line.contains(": error: ") {
+                        FindingSeverity::High
+                    } else {
+                        FindingSeverity::Info
+                    };
+                    let parts: Vec<&str> = line.splitn(3, ": ").collect();
+                    let (file_path, line_num) = if parts.len() >= 1 {
+                        let loc: Vec<&str> = parts[0].splitn(2, ':').collect();
+                        let fp = loc.first().map(|s| s.to_string());
+                        let ln = loc.get(1).and_then(|s| s.parse::<u32>().ok());
+                        (fp, ln)
+                    } else {
+                        (None, None)
+                    };
+                    let message = parts.get(2).unwrap_or(&"").to_string();
+                    findings.push(StaticAnalysisFinding {
+                        rule: "MYPY".into(),
+                        message,
+                        severity,
+                        file_path,
+                        line: line_num,
+                    });
+                }
+                // Capture summary line like `Found 12 errors in 3 files (checked 20 source files)`
+                if let Some(pos) = line.find("% of statements") {
+                    let start = line[..pos].rfind(' ').map(|i| i + 1).unwrap_or(0);
+                    if let Ok(pct) = line[start..pos].trim().parse::<u32>() {
+                        coverage_pct = Some(pct);
+                    }
+                }
+            }
+
+            StaticAnalysisReport {
+                tool: "mypy".into(),
+                success: out.status.success(),
+                findings,
+                type_coverage_pct: coverage_pct,
+            }
+        }
+        Err(e) => StaticAnalysisReport {
+            tool: "mypy".into(),
+            success: false,
+            findings: vec![StaticAnalysisFinding {
+                rule: "TOOL_UNAVAILABLE".into(),
+                message: format!("mypy could not be started: {e}"),
+                severity: FindingSeverity::Warning,
+                file_path: None,
+                line: None,
+            }],
+            type_coverage_pct: None,
+        },
+    }
+}
+
+/// Run `gosec -fmt json ./...` on `go_src_dir` and return a structured report.
+pub fn run_gosec(go_src_dir: &Path) -> StaticAnalysisReport {
+    use std::process::Command;
+
+    let result = Command::new("gosec")
+        .args(["-fmt", "json", "./..."])
+        .current_dir(go_src_dir)
+        .output();
+
+    match result {
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            parse_gosec_json(&text)
+        }
+        Err(e) => StaticAnalysisReport {
+            tool: "gosec".into(),
+            success: false,
+            findings: vec![StaticAnalysisFinding {
+                rule: "TOOL_UNAVAILABLE".into(),
+                message: format!("gosec could not be started: {e}"),
+                severity: FindingSeverity::Warning,
+                file_path: None,
+                line: None,
+            }],
+            type_coverage_pct: None,
+        },
+    }
+}
+
+fn parse_gosec_json(json: &str) -> StaticAnalysisReport {
+    let mut findings = Vec::new();
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(json) {
+        if let Some(issues) = v.get("Issues").and_then(|i| i.as_array()) {
+            for issue in issues {
+                let rule = issue
+                    .get("rule_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("UNKNOWN")
+                    .to_owned();
+                let message = issue
+                    .get("details")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                let severity_str = issue
+                    .get("severity")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("LOW");
+                let severity = match severity_str.to_ascii_uppercase().as_str() {
+                    "CRITICAL" => FindingSeverity::Critical,
+                    "HIGH" => FindingSeverity::High,
+                    "MEDIUM" => FindingSeverity::Medium,
+                    _ => FindingSeverity::Info,
+                };
+                let file_path = issue
+                    .get("file")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned);
+                let line = issue
+                    .get("line")
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| s.parse::<u32>().ok());
+                findings.push(StaticAnalysisFinding { rule, message, severity, file_path, line });
+            }
+        }
+    }
+    StaticAnalysisReport {
+        tool: "gosec".into(),
+        success: true,
+        findings,
+        type_coverage_pct: None,
+    }
+}
+
+/// Run `staticcheck -f json ./...` on `go_src_dir` and return a structured report.
+pub fn run_staticcheck(go_src_dir: &Path) -> StaticAnalysisReport {
+    use std::process::Command;
+
+    let result = Command::new("staticcheck")
+        .args(["-f", "json", "./..."])
+        .current_dir(go_src_dir)
+        .output();
+
+    match result {
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            parse_staticcheck_json(&text)
+        }
+        Err(e) => StaticAnalysisReport {
+            tool: "staticcheck".into(),
+            success: false,
+            findings: vec![StaticAnalysisFinding {
+                rule: "TOOL_UNAVAILABLE".into(),
+                message: format!("staticcheck could not be started: {e}"),
+                severity: FindingSeverity::Warning,
+                file_path: None,
+                line: None,
+            }],
+            type_coverage_pct: None,
+        },
+    }
+}
+
+fn parse_staticcheck_json(text: &str) -> StaticAnalysisReport {
+    // staticcheck outputs one JSON object per line
+    let mut findings = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+            let rule = v
+                .get("code")
+                .and_then(|v| v.as_str())
+                .unwrap_or("UNKNOWN")
+                .to_owned();
+            let message = v
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+            // SA* checks are blocking; S* (style) are warnings.
+            let severity = if rule.starts_with("SA") {
+                FindingSeverity::High
+            } else {
+                FindingSeverity::Warning
+            };
+            let (file_path, line_num) = v
+                .get("location")
+                .map(|loc| {
+                    let fp = loc
+                        .get("file")
+                        .and_then(|v| v.as_str())
+                        .map(ToOwned::to_owned);
+                    let ln = loc
+                        .get("line")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as u32);
+                    (fp, ln)
+                })
+                .unwrap_or((None, None));
+            findings.push(StaticAnalysisFinding { rule, message, severity, file_path, line: line_num });
+        }
+    }
+    StaticAnalysisReport {
+        tool: "staticcheck".into(),
+        success: true,
+        findings,
+        type_coverage_pct: None,
+    }
+}
+
+/// Run `errcheck ./...` on `go_src_dir` and return a structured report.
+///
+/// Findings are flagged as `High` when they occur in `internal/repo/` or
+/// `internal/handlers/` packages (per severity policy), and `Info` elsewhere.
+pub fn run_errcheck(go_src_dir: &Path) -> StaticAnalysisReport {
+    use std::process::Command;
+
+    let result = Command::new("errcheck")
+        .arg("./...")
+        .current_dir(go_src_dir)
+        .output();
+
+    match result {
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            let mut findings = Vec::new();
+            for line in stdout.lines() {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                // errcheck output: `<file>:<line>:<col>:<expr>`
+                let parts: Vec<&str> = line.splitn(4, ':').collect();
+                let file_path = parts.first().map(|s| s.to_string());
+                let line_num = parts.get(1).and_then(|s| s.parse::<u32>().ok());
+                let is_blocking = file_path
+                    .as_deref()
+                    .map(|fp| {
+                        fp.contains("internal/repo") || fp.contains("internal/handlers")
+                    })
+                    .unwrap_or(false);
+                let severity = if is_blocking {
+                    FindingSeverity::High
+                } else {
+                    FindingSeverity::Info
+                };
+                findings.push(StaticAnalysisFinding {
+                    rule: "UNHANDLED_ERROR".into(),
+                    message: parts.get(3).unwrap_or(&"unhandled error return").to_string(),
+                    severity,
+                    file_path,
+                    line: line_num,
+                });
+            }
+            StaticAnalysisReport {
+                tool: "errcheck".into(),
+                success: out.status.success() || !stdout.is_empty(),
+                findings,
+                type_coverage_pct: None,
+            }
+        }
+        Err(e) => StaticAnalysisReport {
+            tool: "errcheck".into(),
+            success: false,
+            findings: vec![StaticAnalysisFinding {
+                rule: "TOOL_UNAVAILABLE".into(),
+                message: format!("errcheck could not be started: {e}"),
+                severity: FindingSeverity::Warning,
+                file_path: None,
+                line: None,
+            }],
+            type_coverage_pct: None,
+        },
+    }
+}
+
 // ── Errors ────────────────────────────────────────────────────────────────────
 
 #[derive(Debug)]

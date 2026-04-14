@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use verigate_core::{
     ArtifactId, DiscoveryArtifactKind, DiscoveryArtifactMetadata, DiscoveryManifestArtifact,
     DiscoveryManifestRecord, GateSeverity, GateStatus, NodeExecutionStatus, PipelineRun, RunId,
-    RunStatus, WorkflowPhase, WorkflowGraphNode,
+    RunStatus, WorkflowPhase, WorkflowGraphNode, SecurityInventoryArtifact,
 };
 
 use verigate_engine::{
@@ -21,6 +21,7 @@ use verigate_engine::{
     PipelineConfig, PythonAstExtractionInput, PythonAstExtractor, PythonFileEnumerationInput,
     PythonFileEnumerator, RegistrySeedBuilder, RegistrySeedInput,
     RunSnapshot, SdkTaskRunner, SqliteRunStore, SubprocessRunner,
+    run_gosec, run_staticcheck, run_errcheck,
 };
 
 // ── CLI definition ────────────────────────────────────────────────────────────
@@ -697,6 +698,10 @@ fn cmd_run_real_impl(
                 let ac = require_agent_config(config, &node_id.0)?;
                 phase_schema_translation(ac, config, &artifacts_dir, &tasks_dir, &mut materialized)
             }
+            WorkflowPhase::SecurityAudit => {
+                let ac = require_agent_config(config, &node_id.0)?;
+                phase_security_audit(ac, &artifacts_dir, &go_src_dir, &tasks_dir, &mut materialized)
+            }
         };
 
         let status = match phase_result {
@@ -924,6 +929,25 @@ fn phase_discovery(
     write_artifact(artifacts_dir, "error_path_inventory.json", &ast.error_path_inventory)?;
     write_artifact(artifacts_dir, "concurrency_inventory.json", &ast.concurrency_inventory)?;
     write_artifact(artifacts_dir, "database_inventory.json", &ast.database_inventory)?;
+
+    // Task 5: write security_inventory.json.
+    write_artifact(artifacts_dir, "security_inventory.json", &ast.security_inventory)?;
+    materialized.insert(
+        "artifact.security_inventory".into(),
+        (
+            "artifacts/security_inventory.json".into(),
+            {
+                let json = serde_json::to_string_pretty(&ast.security_inventory)?;
+                format!("sha256:{}", sha256_hex(json.as_bytes()))
+            },
+        ),
+    );
+    eprintln!(
+        "    discovery: {} auth requirements, {} hardcoded secret candidates, {} unparameterized SQL sites",
+        ast.security_inventory.auth_requirements.len(),
+        ast.security_inventory.hardcoded_secrets.len(),
+        ast.security_inventory.unparameterized_sql_sites.len(),
+    );
 
     eprintln!(
         "    discovery: {} ORM models, {} query sites, {} transaction boundaries",
@@ -1532,6 +1556,120 @@ Verify that the Go port behaviourally matches the original Python source.
     Ok(())
 }
 
+// ── Phase 7: Security Audit ───────────────────────────────────────────────────
+
+fn phase_security_audit(
+    agent_config: &AgentConfig,
+    artifacts_dir: &Path,
+    go_src_dir: &Path,
+    tasks_dir: &Path,
+    materialized: &mut BTreeMap<String, (String, String)>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let out_path = artifacts_dir.join("security_audit_report.json");
+    if out_path.exists() {
+        let json = std::fs::read_to_string(&out_path)?;
+        let hash = format!("sha256:{}", sha256_hex(json.as_bytes()));
+        materialized.insert(
+            "artifact.security_audit_report".into(),
+            ("artifacts/security_audit_report.json".into(), hash),
+        );
+        eprintln!("    security_audit: skipped (artifact exists)");
+        return Ok(());
+    }
+
+    // Run static analysis tools directly (no agent needed for tool invocation).
+    let gosec_report = run_gosec(go_src_dir);
+    let staticcheck_report = run_staticcheck(go_src_dir);
+    let errcheck_report = run_errcheck(go_src_dir);
+
+    let combined = serde_json::json!({
+        "gosec": gosec_report,
+        "staticcheck": staticcheck_report,
+        "errcheck": errcheck_report,
+    });
+
+    eprintln!(
+        "    security_audit: gosec={} findings, staticcheck={} findings, errcheck={} findings",
+        gosec_report.findings.len(),
+        staticcheck_report.findings.len(),
+        errcheck_report.findings.len(),
+    );
+
+    // Also run the Claude agent to review findings and produce remediation suggestions.
+    let task_file = tasks_dir.join("security_audit_task.md");
+    write_task_file(&task_file, &format!(
+r#"# Security Audit Task
+
+## Goal
+Review the static analysis findings below and produce a consolidated security audit report.
+Write the result to `{out}`.
+
+## Static Analysis Results
+
+### gosec findings
+```json
+{gosec}
+```
+
+### staticcheck findings
+```json
+{staticcheck}
+```
+
+### errcheck findings
+```json
+{errcheck}
+```
+
+## Output
+Write `{out}` with **exactly** this JSON schema (no markdown fences):
+```
+{{
+  "gosec": <gosec_report_object>,
+  "staticcheck": <staticcheck_report_object>,
+  "errcheck": <errcheck_report_object>,
+  "remediation_suggestions": [
+    {{"rule": "<rule_id>", "suggestion": "<one-sentence fix>"}},
+    ...
+  ]
+}}
+```
+
+## Rules
+- Copy the input tool reports exactly into the corresponding keys
+- For each blocking finding (severity HIGH or CRITICAL), add a remediation suggestion
+- Do not include any text outside the JSON object
+"#,
+        out = out_path.display(),
+        gosec = serde_json::to_string_pretty(&gosec_report).unwrap_or_default(),
+        staticcheck = serde_json::to_string_pretty(&staticcheck_report).unwrap_or_default(),
+        errcheck = serde_json::to_string_pretty(&errcheck_report).unwrap_or_default(),
+    ))?;
+
+    // If no agent config provided, just write the combined raw report.
+    let write_result = if agent_config.prompt_template.is_empty() {
+        let json = serde_json::to_string_pretty(&combined)?;
+        std::fs::write(&out_path, &json)?;
+        Ok(())
+    } else {
+        run_sdk_agent(&task_file, agent_config)
+    };
+
+    // If the agent fails or is unavailable, fall back to writing the raw tool output.
+    if write_result.is_err() || !out_path.exists() {
+        let json = serde_json::to_string_pretty(&combined)?;
+        std::fs::write(&out_path, &json)?;
+    }
+
+    let json = std::fs::read_to_string(&out_path)?;
+    let hash = format!("sha256:{}", sha256_hex(json.as_bytes()));
+    materialized.insert(
+        "artifact.security_audit_report".into(),
+        ("artifacts/security_audit_report.json".into(), hash),
+    );
+    Ok(())
+}
+
 // ── Gate evaluation ───────────────────────────────────────────────────────────
 
 fn evaluate_gate(
@@ -1692,6 +1830,87 @@ fn evaluate_gate(
                 }
             }
             (GateStatus::Warning, Some("parity_report.json missing — cannot verify reverse trace".into()))
+        }
+        g if g.contains("security_audit.gosec") || g.contains("security_audit.staticcheck") => {
+            let path = artifacts_dir.join("security_audit_report.json");
+            if let Ok(content) = std::fs::read_to_string(&path) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) {
+                    let tool = if g.contains("gosec") { "gosec" } else { "staticcheck" };
+                    let findings = v
+                        .get(tool)
+                        .and_then(|r| r.get("findings"))
+                        .and_then(|f| f.as_array())
+                        .map(|a| a.len())
+                        .unwrap_or(0);
+                    let blocking = v
+                        .get(tool)
+                        .and_then(|r| r.get("findings"))
+                        .and_then(|f| f.as_array())
+                        .map(|findings| {
+                            findings.iter().filter(|f| {
+                                matches!(
+                                    f.get("severity").and_then(|s| s.as_str()).unwrap_or(""),
+                                    "HIGH" | "CRITICAL"
+                                )
+                            }).count()
+                        })
+                        .unwrap_or(0);
+                    if blocking > 0 {
+                        return (
+                            GateStatus::Failed,
+                            Some(format!("{tool}: {blocking} blocking finding(s) (HIGH/CRITICAL) out of {findings} total")),
+                        );
+                    }
+                    return (GateStatus::Passed, Some(format!("{tool}: {findings} finding(s), none blocking")));
+                }
+            }
+            (GateStatus::Failed, Some("security_audit_report.json missing or invalid".into()))
+        }
+        g if g.contains("security_audit.errcheck") => {
+            let path = artifacts_dir.join("security_audit_report.json");
+            if let Ok(content) = std::fs::read_to_string(&path) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) {
+                    let blocking = v
+                        .get("errcheck")
+                        .and_then(|r| r.get("findings"))
+                        .and_then(|f| f.as_array())
+                        .map(|findings| {
+                            findings.iter().filter(|f| {
+                                let fp = f.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+                                fp.contains("internal/repo") || fp.contains("internal/handlers")
+                            }).count()
+                        })
+                        .unwrap_or(0);
+                    if blocking > 0 {
+                        return (
+                            GateStatus::Failed,
+                            Some(format!("errcheck: {blocking} unhandled error(s) in internal/repo or internal/handlers")),
+                        );
+                    }
+                    return (GateStatus::Passed, None);
+                }
+            }
+            (GateStatus::Failed, Some("security_audit_report.json missing or invalid".into()))
+        }
+        g if g.contains("discovery.auth_coverage_seed") => {
+            let path = artifacts_dir.join("security_inventory.json");
+            if path.exists() {
+                if let Ok(content) = std::fs::read_to_string(&path) {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) {
+                        let count = v
+                            .get("auth_requirements")
+                            .and_then(|a| a.as_array())
+                            .map(|a| a.len())
+                            .unwrap_or(0);
+                        return (
+                            GateStatus::Passed,
+                            Some(format!("auth coverage seed: {count} auth-required endpoint(s) recorded")),
+                        );
+                    }
+                }
+            }
+            // Missing security_inventory.json is a warning (discovery ran without security scan).
+            (GateStatus::Warning, Some("security_inventory.json not found — auth coverage baseline not recorded".into()))
         }
         _ => (GateStatus::Passed, None),
     }

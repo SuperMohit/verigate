@@ -43,6 +43,7 @@ ADRs capture *why* the first implementation choices were made.  Read these befor
 - `execution/failure-policy.md` for the deterministic gate-result-to-action mapping table and action vocabulary
 - `execution/hitl-review.md` for the HITL review queue, review reasons, decisions, and audit trail model
 - `execution/cross-db-migration.md` for cross-database migration support (`schema_translation` phase, `TargetConfig`, `SchemaTranslationAgent`, and cross-DB parity mode)
+- `execution/security-audit.md` for the `SecurityAudit` pipeline phase, static analysis tool runners (gosec/staticcheck/errcheck/bandit/mypy), security gates, agent role, HITL flow, and severity disposition table
 
 ## Analysis
 

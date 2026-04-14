@@ -24,6 +24,7 @@ pub enum WorkflowPhase {
     Restructure,
     ModuleTransform,
     Integration,
+    SecurityAudit,
     ParityGate,
 }
 

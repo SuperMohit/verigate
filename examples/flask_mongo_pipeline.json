@@ -11,7 +11,7 @@
       },
       "input_artifact_ids": [],
       "output_artifact_ids": ["artifact.discovery_manifest", "artifact.registry_seed", "artifact.database_inventory"],
-      "gate_ids": ["gate.discovery.schema"]
+      "gate_ids": ["gate.discovery.schema", "gate.discovery.auth_coverage_seed"]
     },
     {
       "node": {
@@ -80,6 +80,19 @@
     },
     {
       "node": {
+        "id": "node.security_audit",
+        "name": "Security audit — gosec, staticcheck, errcheck on Go source",
+        "phase": "SECURITY_AUDIT",
+        "kind": "VERIFICATION",
+        "status": "PENDING",
+        "version": "v1"
+      },
+      "input_artifact_ids": ["artifact.integration"],
+      "output_artifact_ids": ["artifact.security_audit_report"],
+      "gate_ids": ["gate.security_audit.gosec", "gate.security_audit.staticcheck", "gate.security_audit.errcheck"]
+    },
+    {
+      "node": {
         "id": "node.parity",
         "name": "Parity gate — API-level behavioral equivalence (cross-DB)",
         "phase": "PARITY_GATE",
@@ -87,7 +100,7 @@
         "status": "PENDING",
         "version": "v1"
       },
-      "input_artifact_ids": ["artifact.integration"],
+      "input_artifact_ids": ["artifact.security_audit_report"],
       "output_artifact_ids": ["artifact.parity_report"],
       "gate_ids": ["gate.parity.completeness", "gate.parity.reverse_trace"]
     }
@@ -99,7 +112,8 @@
     { "id": "edge.mapping.restructure",          "from": "node.mapping",            "to": "node.restructure" },
     { "id": "edge.restructure.module_transform", "from": "node.restructure",        "to": "node.module_transform" },
     { "id": "edge.module_transform.integration", "from": "node.module_transform",   "to": "node.integration" },
-    { "id": "edge.integration.parity",           "from": "node.integration",        "to": "node.parity" }
+    { "id": "edge.integration.security_audit",    "from": "node.integration",        "to": "node.security_audit" },
+    { "id": "edge.security_audit.parity",         "from": "node.security_audit",     "to": "node.parity" }
   ],
   "lineage_edges": [
     { "id": "lineage.discovery.manifest.out",      "node_id": "node.discovery",          "artifact_id": "artifact.discovery_manifest",   "direction": "OUTPUT" },
@@ -116,8 +130,10 @@
     { "id": "lineage.transform.modules.out",       "node_id": "node.module_transform",   "artifact_id": "artifact.modules",               "direction": "OUTPUT" },
     { "id": "lineage.integration.modules.in",      "node_id": "node.integration",        "artifact_id": "artifact.modules",               "direction": "INPUT" },
     { "id": "lineage.integration.out",             "node_id": "node.integration",        "artifact_id": "artifact.integration",           "direction": "OUTPUT" },
-    { "id": "lineage.parity.integration.in",       "node_id": "node.parity",             "artifact_id": "artifact.integration",           "direction": "INPUT" },
-    { "id": "lineage.parity.report.out",           "node_id": "node.parity",             "artifact_id": "artifact.parity_report",         "direction": "OUTPUT" }
+    { "id": "lineage.security_audit.integration.in",  "node_id": "node.security_audit", "artifact_id": "artifact.integration",             "direction": "INPUT" },
+    { "id": "lineage.security_audit.report.out",      "node_id": "node.security_audit", "artifact_id": "artifact.security_audit_report",   "direction": "OUTPUT" },
+    { "id": "lineage.parity.security_audit.in",       "node_id": "node.parity",         "artifact_id": "artifact.security_audit_report",   "direction": "INPUT" },
+    { "id": "lineage.parity.report.out",              "node_id": "node.parity",         "artifact_id": "artifact.parity_report",           "direction": "OUTPUT" }
   ],
   "artifacts": [
     {
@@ -177,6 +193,13 @@
       "schema_version": "1"
     },
     {
+      "id": "artifact.security_audit_report",
+      "kind": "REPORT",
+      "uri": "artifacts/flask_mongo/security_audit_report.json",
+      "content_hash": "sha256:8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c",
+      "schema_version": "1"
+    },
+    {
       "id": "artifact.parity_report",
       "kind": "REPORT",
       "uri": "artifacts/flask_mongo/parity_report.json",
@@ -190,6 +213,13 @@
     "source_orm": "sqlalchemy"
   },
   "agent_configs": {
+    "node.security_audit": {
+      "model": "claude-sonnet-4-6",
+      "max_tokens": 8192,
+      "timeout_secs": 120,
+      "retry_policy": { "max_attempts": 1, "backoff_secs": 0 },
+      "prompt_template": "You are a security reviewer for a Go port of a Flask/MongoDB application.\n\nStatic analysis results:\n{{security_audit_results}}\n\nReview the findings and produce a consolidated security audit report. For each HIGH or CRITICAL finding, provide a one-sentence remediation suggestion.\n\nReturn JSON with exactly these keys:\n  - gosec: the gosec report object (copy as-is)\n  - staticcheck: the staticcheck report object (copy as-is)\n  - errcheck: the errcheck report object (copy as-is)\n  - remediation_suggestions: [{\"rule\": \"<id>\", \"suggestion\": \"<fix>\"}]\n\nReturn ONLY valid JSON."
+    },
     "node.schema_translation": {
       "model": "claude-sonnet-4-6",
       "max_tokens": 8192,
@@ -321,6 +351,38 @@
       "severity": "ERROR",
       "status": "PENDING",
       "evidence_artifact_ids": ["artifact.integration", "artifact.discovery_manifest"]
+    },
+    {
+      "id": "gate.discovery.auth_coverage_seed",
+      "node_id": "node.discovery",
+      "name": "Auth coverage seed — record auth-required endpoint count as baseline",
+      "severity": "WARNING",
+      "status": "PENDING",
+      "evidence_artifact_ids": ["artifact.discovery_manifest"]
+    },
+    {
+      "id": "gate.security_audit.gosec",
+      "node_id": "node.security_audit",
+      "name": "gosec — no HIGH or CRITICAL findings in generated Go source",
+      "severity": "ERROR",
+      "status": "PENDING",
+      "evidence_artifact_ids": ["artifact.security_audit_report"]
+    },
+    {
+      "id": "gate.security_audit.staticcheck",
+      "node_id": "node.security_audit",
+      "name": "staticcheck — no SA* (correctness) findings in generated Go source",
+      "severity": "ERROR",
+      "status": "PENDING",
+      "evidence_artifact_ids": ["artifact.security_audit_report"]
+    },
+    {
+      "id": "gate.security_audit.errcheck",
+      "node_id": "node.security_audit",
+      "name": "errcheck — no unhandled errors in internal/repo or internal/handlers",
+      "severity": "ERROR",
+      "status": "PENDING",
+      "evidence_artifact_ids": ["artifact.security_audit_report"]
     },
     {
       "id": "gate.parity.completeness",

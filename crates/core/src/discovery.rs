@@ -36,6 +36,7 @@ pub enum DiscoveryArtifactKind {
     RegistrySeed,
     DatabaseInventory,
     DiscoveryManifest,
+    SecurityInventory,
 }
 
 impl DiscoveryArtifactKind {
@@ -53,6 +54,7 @@ impl DiscoveryArtifactKind {
             Self::RegistrySeed => "registry_seed.json",
             Self::DatabaseInventory => "database_inventory.json",
             Self::DiscoveryManifest => "discovery_manifest.json",
+            Self::SecurityInventory => "security_inventory.json",
         }
     }
 }
@@ -462,6 +464,111 @@ impl RegistrySeedArtifact {
         }
         self.entities.sort();
         self
+    }
+}
+
+// ── Security inventory ────────────────────────────────────────────────────────
+
+/// An endpoint decorated with an auth guard (e.g. `@login_required`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct AuthRequirementRecord {
+    /// Identifier linking back to the endpoint in `endpoint_inventory`.
+    pub endpoint_id: String,
+    /// The decorator name that signals an auth requirement (e.g. `login_required`).
+    pub auth_decorator: String,
+    /// The handler function that carries this decorator.
+    pub handler_function_id: String,
+    pub span: SourceSpan,
+}
+
+/// A possible hardcoded secret detected via static pattern matching.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct HardcodedSecretRecord {
+    pub secret_id: String,
+    /// The LHS name that matched a secret pattern (e.g. `SECRET_KEY`).
+    pub lhs_name: String,
+    /// Truncated snippet of the RHS value (never the full secret).
+    pub rhs_snippet: String,
+    pub file_path: String,
+    pub line: u32,
+}
+
+/// Security-focused discovery artifact produced during the discovery phase.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecurityInventoryArtifact {
+    pub metadata: DiscoveryArtifactMetadata,
+    /// Endpoints that require authentication (carry auth decorators).
+    pub auth_requirements: Vec<AuthRequirementRecord>,
+    /// Possible hardcoded secrets found via pattern matching.
+    pub hardcoded_secrets: Vec<HardcodedSecretRecord>,
+    /// Raw SQL call sites where string concatenation or `%`-formatting was detected
+    /// (potential SQL injection vectors).
+    pub unparameterized_sql_sites: Vec<String>,
+}
+
+impl SecurityInventoryArtifact {
+    pub fn normalized(mut self) -> Self {
+        self.auth_requirements.sort();
+        self.hardcoded_secrets.sort();
+        self.unparameterized_sql_sites.sort();
+        self
+    }
+}
+
+// ── Static analysis types ─────────────────────────────────────────────────────
+
+/// Severity level for a static analysis finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum FindingSeverity {
+    Info,
+    Warning,
+    Medium,
+    High,
+    Critical,
+}
+
+impl FindingSeverity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "INFO",
+            Self::Warning => "WARNING",
+            Self::Medium => "MEDIUM",
+            Self::High => "HIGH",
+            Self::Critical => "CRITICAL",
+        }
+    }
+}
+
+/// A single finding from a static analysis tool.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct StaticAnalysisFinding {
+    /// Tool-specific rule ID (e.g. `B105`, `SA1000`).
+    pub rule: String,
+    pub message: String,
+    pub severity: FindingSeverity,
+    pub file_path: Option<String>,
+    pub line: Option<u32>,
+}
+
+/// Aggregated output from a single static analysis tool invocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaticAnalysisReport {
+    /// Tool name (e.g. `bandit`, `mypy`, `gosec`, `staticcheck`, `errcheck`).
+    pub tool: String,
+    /// Whether the tool ran to completion without a process error.
+    pub success: bool,
+    pub findings: Vec<StaticAnalysisFinding>,
+    /// Type coverage percentage reported by mypy (0–100), if applicable.
+    pub type_coverage_pct: Option<u32>,
+}
+
+impl StaticAnalysisReport {
+    pub fn blocking_findings(&self, threshold: FindingSeverity) -> Vec<&StaticAnalysisFinding> {
+        self.findings
+            .iter()
+            .filter(|f| f.severity >= threshold)
+            .collect()
     }
 }
 

@@ -658,6 +658,288 @@ impl DeterministicGate for RouteCountGate {
     }
 }
 
+// ── Security & Static Analysis Gates ─────────────────────────────────────────
+
+/// Task 13: Generic gate that fails when any finding in a `StaticAnalysisReport`
+/// meets or exceeds `blocking_severity`.
+///
+/// Payload JSON must be a serialised `StaticAnalysisReport`.
+pub struct StaticAnalysisGate {
+    gate_id: GateId,
+    blocking_severity: &'static str,
+}
+
+impl StaticAnalysisGate {
+    pub fn new(gate_id: GateId, blocking_severity: &'static str) -> Self {
+        Self { gate_id, blocking_severity }
+    }
+}
+
+impl DeterministicGate for StaticAnalysisGate {
+    fn id(&self) -> &GateId {
+        &self.gate_id
+    }
+
+    fn execute(&self, context: &GateContext) -> Result<GateExecutionResult, GateExecutionError> {
+        let report: serde_json::Value =
+            serde_json::from_str(&context.payload_json).map_err(|e| {
+                GateExecutionError::InvalidContext {
+                    gate_id: context.gate_id.0.clone(),
+                    reason: format!("payload is not valid JSON: {e}"),
+                }
+            })?;
+
+        let severity_rank = |s: &str| match s {
+            "CRITICAL" => 4u8,
+            "HIGH" => 3,
+            "MEDIUM" => 2,
+            "WARNING" => 1,
+            _ => 0,
+        };
+        let threshold = severity_rank(self.blocking_severity);
+
+        let mut blocking: Vec<String> = Vec::new();
+        if let Some(findings) = report.get("findings").and_then(|f| f.as_array()) {
+            for f in findings {
+                let sev = f
+                    .get("severity")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("INFO");
+                if severity_rank(sev) >= threshold {
+                    let rule = f.get("rule").and_then(|v| v.as_str()).unwrap_or("?");
+                    let msg = f.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                    blocking.push(format!("[{sev}] {rule}: {msg}"));
+                }
+            }
+        }
+
+        if blocking.is_empty() {
+            Ok(GateExecutionResult::pass(vec![GateEvidence {
+                code: "STATIC_ANALYSIS_CLEAN".into(),
+                message: format!("no findings at {} or above", self.blocking_severity),
+                artifact_id: context.artifact_id.clone(),
+            }]))
+        } else {
+            Ok(GateExecutionResult::fail(
+                GateSeverity::Error,
+                vec![GateEvidence {
+                    code: "STATIC_ANALYSIS_BLOCKING".into(),
+                    message: format!(
+                        "{} blocking finding(s): {}",
+                        blocking.len(),
+                        blocking.join("; ")
+                    ),
+                    artifact_id: context.artifact_id.clone(),
+                }],
+            ))
+        }
+    }
+}
+
+/// Task 14: Fails when any auth-required endpoint lacks a corresponding Go middleware match.
+///
+/// Payload JSON: `{ "required_auth_endpoints": ["endpoint_id", ...], "go_middleware_wired": ["endpoint_id", ...] }`
+pub struct AuthCoverageGate {
+    gate_id: GateId,
+}
+
+impl AuthCoverageGate {
+    pub fn new(gate_id: GateId) -> Self {
+        Self { gate_id }
+    }
+}
+
+impl DeterministicGate for AuthCoverageGate {
+    fn id(&self) -> &GateId {
+        &self.gate_id
+    }
+
+    fn execute(&self, context: &GateContext) -> Result<GateExecutionResult, GateExecutionError> {
+        let payload: serde_json::Value =
+            serde_json::from_str(&context.payload_json).map_err(|e| {
+                GateExecutionError::InvalidContext {
+                    gate_id: context.gate_id.0.clone(),
+                    reason: format!("payload is not valid JSON: {e}"),
+                }
+            })?;
+
+        let required: std::collections::BTreeSet<String> = payload
+            .get("required_auth_endpoints")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
+            .unwrap_or_default();
+
+        let wired: std::collections::BTreeSet<String> = payload
+            .get("go_middleware_wired")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
+            .unwrap_or_default();
+
+        let missing: Vec<&str> = required
+            .iter()
+            .filter(|ep| !wired.contains(*ep))
+            .map(String::as_str)
+            .collect();
+
+        if missing.is_empty() {
+            Ok(GateExecutionResult::pass(vec![GateEvidence {
+                code: "AUTH_COVERAGE_OK".into(),
+                message: format!("all {} auth-required endpoints have Go middleware", required.len()),
+                artifact_id: context.artifact_id.clone(),
+            }]))
+        } else {
+            Ok(GateExecutionResult::fail(
+                GateSeverity::Error,
+                vec![GateEvidence {
+                    code: "AUTH_COVERAGE_MISSING".into(),
+                    message: format!(
+                        "{} auth-required endpoint(s) have no Go middleware: {}",
+                        missing.len(),
+                        missing.join(", ")
+                    ),
+                    artifact_id: context.artifact_id.clone(),
+                }],
+            ))
+        }
+    }
+}
+
+/// Task 15: Greps generated Go source (via payload content list) for hardcoded
+/// secret patterns (`SECRET_KEY`, `PASSWORD`, `API_KEY` as string literals).
+///
+/// Payload JSON: `{ "go_files": [{ "path": "...", "content": "..." }, ...] }`
+pub struct SecretLeakGate {
+    gate_id: GateId,
+}
+
+impl SecretLeakGate {
+    pub fn new(gate_id: GateId) -> Self {
+        Self { gate_id }
+    }
+}
+
+const GO_SECRET_PATTERNS: [&str; 7] = [
+    "SECRET_KEY", "PASSWORD", "API_KEY", "APIKEY", "PASSWD", "SECRET =", "SECRET=",
+];
+
+impl DeterministicGate for SecretLeakGate {
+    fn id(&self) -> &GateId {
+        &self.gate_id
+    }
+
+    fn execute(&self, context: &GateContext) -> Result<GateExecutionResult, GateExecutionError> {
+        let payload: serde_json::Value =
+            serde_json::from_str(&context.payload_json).map_err(|e| {
+                GateExecutionError::InvalidContext {
+                    gate_id: context.gate_id.0.clone(),
+                    reason: format!("payload is not valid JSON: {e}"),
+                }
+            })?;
+
+        let mut leaks: Vec<String> = Vec::new();
+
+        if let Some(files) = payload.get("go_files").and_then(|v| v.as_array()) {
+            for file in files {
+                let path = file.get("path").and_then(|v| v.as_str()).unwrap_or("?");
+                let content = file.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                for (lineno, line) in content.lines().enumerate() {
+                    // A string literal on the same line as a secret-like variable name.
+                    let is_string_literal =
+                        line.contains('"') || line.contains('`');
+                    if is_string_literal
+                        && GO_SECRET_PATTERNS.iter().any(|pat| line.contains(pat))
+                    {
+                        leaks.push(format!("{}:{}", path, lineno + 1));
+                    }
+                }
+            }
+        }
+
+        if leaks.is_empty() {
+            Ok(GateExecutionResult::pass(vec![GateEvidence {
+                code: "SECRET_LEAK_CLEAN".into(),
+                message: "no hardcoded secret patterns found in generated Go source".into(),
+                artifact_id: context.artifact_id.clone(),
+            }]))
+        } else {
+            Ok(GateExecutionResult::fail(
+                GateSeverity::Critical,
+                vec![GateEvidence {
+                    code: "SECRET_LEAK_DETECTED".into(),
+                    message: format!(
+                        "{} potential secret leak(s) in Go source: {}",
+                        leaks.len(),
+                        leaks.join(", ")
+                    ),
+                    artifact_id: context.artifact_id.clone(),
+                }],
+            ))
+        }
+    }
+}
+
+/// Task 16: Fails if `errcheck` reported unhandled errors in `internal/repo/` or
+/// `internal/handlers/` packages.
+///
+/// Payload JSON: the serialised `StaticAnalysisReport` from `run_errcheck`.
+pub struct ErrorHandlingCoverageGate {
+    gate_id: GateId,
+}
+
+impl ErrorHandlingCoverageGate {
+    pub fn new(gate_id: GateId) -> Self {
+        Self { gate_id }
+    }
+}
+
+impl DeterministicGate for ErrorHandlingCoverageGate {
+    fn id(&self) -> &GateId {
+        &self.gate_id
+    }
+
+    fn execute(&self, context: &GateContext) -> Result<GateExecutionResult, GateExecutionError> {
+        let report: serde_json::Value =
+            serde_json::from_str(&context.payload_json).map_err(|e| {
+                GateExecutionError::InvalidContext {
+                    gate_id: context.gate_id.0.clone(),
+                    reason: format!("payload is not valid JSON: {e}"),
+                }
+            })?;
+
+        let mut blocking: Vec<String> = Vec::new();
+        if let Some(findings) = report.get("findings").and_then(|f| f.as_array()) {
+            for f in findings {
+                let fp = f.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+                if fp.contains("internal/repo") || fp.contains("internal/handlers") {
+                    let msg = f.get("message").and_then(|v| v.as_str()).unwrap_or("unhandled error");
+                    blocking.push(format!("{fp}: {msg}"));
+                }
+            }
+        }
+
+        if blocking.is_empty() {
+            Ok(GateExecutionResult::pass(vec![GateEvidence {
+                code: "ERROR_HANDLING_OK".into(),
+                message: "no unhandled errors in internal/repo or internal/handlers".into(),
+                artifact_id: context.artifact_id.clone(),
+            }]))
+        } else {
+            Ok(GateExecutionResult::fail(
+                GateSeverity::Error,
+                vec![GateEvidence {
+                    code: "UNHANDLED_ERRORS_IN_CRITICAL_PACKAGES".into(),
+                    message: format!(
+                        "{} unhandled error(s) in critical packages: {}",
+                        blocking.len(),
+                        blocking.join("; ")
+                    ),
+                    artifact_id: context.artifact_id.clone(),
+                }],
+            ))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -4,16 +4,17 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 use tree_sitter::{Node, Parser};
 use verigate_core::{
-    ClassInventoryArtifact, ClassInventoryRecord, ConcurrencyInventoryArtifact,
-    ConcurrencyInventoryRecord, ConcurrencyKind, CoverageRegistrySnapshot,
-    CrossReferenceIndexArtifact, CrossReferenceRecord, DatabaseInventoryArtifact,
-    DatabaseModelRecord, DatabaseQuerySiteRecord, DatabaseTransactionBoundaryRecord,
-    DiscoveryArtifactMetadata, EndpointInventoryArtifact, EndpointInventoryRecord,
-    ErrorPathInventoryArtifact, ErrorPathInventoryRecord, ErrorPathKind, FileInventoryArtifact,
-    FileInventoryRecord, FunctionInventoryArtifact, FunctionInventoryRecord, OmissionCategory,
-    OrmFramework, QuerySiteKind, RegistryEntity, RegistryEntityId, RegistryEntityKind,
-    RegistryPhase, RegistrySeedArtifact, RegistrySeedRecord, RegistryStatus,
-    SideEffectInventoryArtifact, SourceSpan, TraceLevel, TransactionBoundaryKind,
+    AuthRequirementRecord, ClassInventoryArtifact, ClassInventoryRecord,
+    ConcurrencyInventoryArtifact, ConcurrencyInventoryRecord, ConcurrencyKind,
+    CoverageRegistrySnapshot, CrossReferenceIndexArtifact, CrossReferenceRecord,
+    DatabaseInventoryArtifact, DatabaseModelRecord, DatabaseQuerySiteRecord,
+    DatabaseTransactionBoundaryRecord, DiscoveryArtifactMetadata, EndpointInventoryArtifact,
+    EndpointInventoryRecord, ErrorPathInventoryArtifact, ErrorPathInventoryRecord, ErrorPathKind,
+    FileInventoryArtifact, FileInventoryRecord, FunctionInventoryArtifact,
+    FunctionInventoryRecord, HardcodedSecretRecord, OmissionCategory, OrmFramework, QuerySiteKind,
+    RegistryEntity, RegistryEntityId, RegistryEntityKind, RegistryPhase, RegistrySeedArtifact,
+    RegistrySeedRecord, RegistryStatus, SecurityInventoryArtifact, SideEffectInventoryArtifact,
+    SourceSpan, TraceLevel, TransactionBoundaryKind,
 };
 
 /// Deterministic configuration for Python file enumeration.
@@ -137,6 +138,7 @@ pub struct PythonAstExtractionOutput {
     pub concurrency_inventory: ConcurrencyInventoryArtifact,
     pub implicit_behavior_inventory: ImplicitBehaviorInventory,
     pub database_inventory: DatabaseInventoryArtifact,
+    pub security_inventory: SecurityInventoryArtifact,
 }
 
 /// Inputs for canonical cross-reference index construction.
@@ -557,10 +559,17 @@ impl PythonAstExtractor {
             .normalized(),
             implicit_behavior_inventory: state.implicit_behavior.normalized(),
             database_inventory: DatabaseInventoryArtifact {
-                metadata,
+                metadata: metadata.clone(),
                 models: state.database_models,
                 query_sites: state.query_sites,
                 transaction_boundaries: state.transaction_boundaries,
+            }
+            .normalized(),
+            security_inventory: SecurityInventoryArtifact {
+                metadata,
+                auth_requirements: state.auth_requirements,
+                hardcoded_secrets: state.hardcoded_secrets,
+                unparameterized_sql_sites: state.unparameterized_sql_sites,
             }
             .normalized(),
         })
@@ -697,6 +706,9 @@ struct ExtractionState {
     database_models: Vec<DatabaseModelRecord>,
     query_sites: Vec<DatabaseQuerySiteRecord>,
     transaction_boundaries: Vec<DatabaseTransactionBoundaryRecord>,
+    auth_requirements: Vec<AuthRequirementRecord>,
+    hardcoded_secrets: Vec<HardcodedSecretRecord>,
+    unparameterized_sql_sites: Vec<String>,
 }
 
 struct AstWalker<'a> {
@@ -719,6 +731,39 @@ impl<'a> AstWalker<'a> {
             "class_definition" => self.extract_class(node),
             "function_definition" | "decorated_definition" => {
                 self.extract_function_like(node, owning_class_id, false)
+            }
+            // Task 3: also scan module/class-level assignments for hardcoded secrets.
+            "assignment" | "augmented_assignment" => {
+                if let (Some(lhs), Some(rhs)) = (
+                    child_text_by_field(node, "left", self.source),
+                    child_text_by_field(node, "right", self.source),
+                ) {
+                    let lhs_upper = lhs.to_ascii_uppercase();
+                    let is_secret_name =
+                        SECRET_PATTERNS.iter().any(|pat| lhs_upper.contains(pat));
+                    let is_string_literal = rhs.starts_with('"')
+                        || rhs.starts_with('\'')
+                        || rhs.starts_with("b\"")
+                        || rhs.starts_with("b'");
+                    let is_env_read = rhs.contains("os.environ")
+                        || rhs.contains("os.getenv")
+                        || rhs.contains("environ.get");
+                    if is_secret_name && is_string_literal && !is_env_read {
+                        let snippet = rhs.chars().take(20).collect::<String>();
+                        self.state.hardcoded_secrets.push(HardcodedSecretRecord {
+                            secret_id: format!(
+                                "secret:{}:{}",
+                                self.file_path,
+                                node.start_position().row + 1
+                            ),
+                            lhs_name: lhs,
+                            rhs_snippet: format!("{}…", snippet),
+                            file_path: self.file_path.to_owned(),
+                            line: node.start_position().row as u32 + 1,
+                        });
+                    }
+                }
+                self.walk_nested(node, owning_class_id);
             }
             _ => self.walk_nested(node, owning_class_id),
         }
@@ -853,6 +898,17 @@ impl<'a> AstWalker<'a> {
             self.file_path,
             self.source,
         ) {
+            // Task 2: detect auth decorators on endpoint handlers.
+            for dec in &decorator_names {
+                if is_auth_decorator(dec) {
+                    self.state.auth_requirements.push(AuthRequirementRecord {
+                        endpoint_id: endpoint.endpoint_id.clone(),
+                        auth_decorator: dec.clone(),
+                        handler_function_id: function_id.clone(),
+                        span: endpoint.span.clone(),
+                    });
+                }
+            }
             self.state.endpoints.push(endpoint);
         }
 
@@ -911,6 +967,46 @@ impl<'a> AstWalker<'a> {
                 self.file_path,
                 first_named_child_text(node, self.source),
             )),
+            "assignment" | "augmented_assignment" => {
+                // Task 3: detect hardcoded secret candidates.
+                // Match: LHS matches SECRET/KEY/PASSWORD/TOKEN/API_KEY and RHS is a string literal.
+                if let (Some(lhs), Some(rhs)) = (
+                    child_text_by_field(node, "left", self.source),
+                    child_text_by_field(node, "right", self.source),
+                ) {
+                    let lhs_upper = lhs.to_ascii_uppercase();
+                    let is_secret_name = SECRET_PATTERNS
+                        .iter()
+                        .any(|pat| lhs_upper.contains(pat));
+                    let is_string_literal = rhs.starts_with('"')
+                        || rhs.starts_with('\'')
+                        || rhs.starts_with("b\"")
+                        || rhs.starts_with("b'");
+                    let is_env_read = rhs.contains("os.environ")
+                        || rhs.contains("os.getenv")
+                        || rhs.contains("environ.get");
+                    if is_secret_name && is_string_literal && !is_env_read {
+                        let snippet = rhs.chars().take(20).collect::<String>();
+                        let secret_id = format!(
+                            "secret:{}:{}",
+                            self.file_path,
+                            node.start_position().row + 1
+                        );
+                        self.state.hardcoded_secrets.push(HardcodedSecretRecord {
+                            secret_id,
+                            lhs_name: lhs,
+                            rhs_snippet: format!("{}…", snippet),
+                            file_path: self.file_path.to_owned(),
+                            line: node.start_position().row as u32 + 1,
+                        });
+                    }
+                }
+                // Also walk children for nested expressions.
+                let mut cursor = node.walk();
+                for child in node.named_children(&mut cursor) {
+                    self.walk_function_body_node(child, function_id);
+                }
+            }
             "call" => {
                 self.extract_db_call(node, function_id);
                 // Recurse into arguments for nested db calls.
@@ -975,6 +1071,17 @@ impl<'a> AstWalker<'a> {
                     || first_arg.to_ascii_lowercase().starts_with("text(")
                     || first_arg.to_ascii_lowercase().starts_with("db.text(");
                 if is_raw {
+                    // Task 4: flag unparameterized SQL — string concat (`+`) or `%` formatting.
+                    let is_unparameterized =
+                        first_arg.contains(" + ") || first_arg.contains(" % ");
+                    if is_unparameterized {
+                        self.state.unparameterized_sql_sites.push(format!(
+                            "{}:{}",
+                            self.file_path,
+                            call_node.start_position().row + 1
+                        ));
+                    }
+
                     let target = sql_target_from_raw(&first_arg);
                     self.state.query_sites.push(DatabaseQuerySiteRecord {
                         query_site_id: format!(
@@ -1305,6 +1412,22 @@ fn is_background_job_decorator(name: &str) -> bool {
         || lower.contains("background")
         || lower.contains("job")
 }
+
+/// Task 2: Returns true when a decorator name signals an authentication requirement.
+fn is_auth_decorator(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("login_required")
+        || lower.contains("jwt_required")
+        || lower.contains("requires_auth")
+        || lower.contains("auth_required")
+        || lower.contains("permission_required")
+        || lower.contains("token_required")
+}
+
+/// Task 3: LHS name patterns that indicate a potential secret.
+const SECRET_PATTERNS: [&str; 8] = [
+    "SECRET", "KEY", "PASSWORD", "TOKEN", "API_KEY", "APIKEY", "PASSWD", "CREDENTIAL",
+];
 
 fn to_span(node: Node<'_>, file_path: &str) -> SourceSpan {
     let start = node.start_position();

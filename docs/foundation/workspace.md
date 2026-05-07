@@ -14,4 +14,4 @@ Why this split:
 - `graph-store` depends on `core` but does not own planning logic
 - `cli` wires user-facing commands to the lower layers
 
-This keeps the deterministic engine separate from the graph persistence layer, which matches the architecture in `TASK_BOARD.md`.
+This keeps the deterministic engine separate from the graph persistence layer, which matches the architecture in [TASK_BOARD.md](../../sprints/TASK_BOARD.md).

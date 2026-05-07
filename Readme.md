@@ -5,8 +5,112 @@ pipelines as directed acyclic graphs, surrounds every node with deterministic ga
 enforces bidirectional traceability — so a hallucination at one step cannot silently corrupt
 all downstream outputs.
 
-The reference implementation targets **Python → Go** migration, running real Claude agents
-verification layer.
+The reference implementation targets **Python → Go** migration. It can run in a
+deterministic simulation mode from pipeline JSON, or execute a real source-backed migration
+flow that discovers Python artifacts, invokes phase agents, runs toolchain checks, persists
+run state to SQLite, and exposes a terminal UI for live inspection.
+
+## Current Implementation
+
+This repository is a Rust workspace with four crates:
+
+| Crate | Responsibility |
+|---|---|
+| `crates/core` | Shared graph, run, artifact, registry, discovery, and status models |
+| `crates/engine` | DAG planning, hashing, discovery extraction, phase agents, gates, HITL, run storage, analysis utilities |
+| `crates/graph-store` | Neo4j-oriented graph repository boundary |
+| `crates/cli` | `verigate` command-line interface and ratatui/crossterm watch UI |
+
+Implemented pipeline phases include discovery, schema translation, mapping, restructure,
+module transform, integration, security audit, and parity gate. The security phase can
+collect Go static-analysis output from `gosec`, `staticcheck`, and `errcheck`; Python
+analysis helpers include tree-sitter based discovery, dependency declaration/import
+extraction, and Bandit and mypy runners.
+
+## Quick Start
+
+The workspace pins Rust `1.88.0` in `rust-toolchain.toml`. If another Cargo binary is
+earlier in your `PATH`, run the commands through `rustup run 1.88.0 cargo ...`.
+
+Build and test the workspace:
+
+```sh
+cargo test
+```
+
+Plan a pipeline without writing run state:
+
+```sh
+cargo run -p verigate-cli -- plan examples/sample_pipeline.json
+```
+
+Run the deterministic sample and inspect the persisted run:
+
+```sh
+cargo run -p verigate-cli -- run examples/sample_pipeline.json --run-id sample-001
+cargo run -p verigate-cli -- inspect sample-001
+cargo run -p verigate-cli -- report sample-001 --pretty
+```
+
+Run against the fixture Python project and materialize artifacts under `verigate-output/`:
+
+```sh
+cargo run -p verigate-cli -- run examples/flask_pipeline.json \
+  --source examples/fixture_project \
+  --output verigate-output \
+  --run-id fixture-001
+```
+
+Launch the terminal UI for the latest or a specific run:
+
+```sh
+cargo run -p verigate-cli -- watch
+cargo run -p verigate-cli -- watch --run-id fixture-001 --output verigate-output
+```
+
+The `run` command also supports `--tui` for a live UI during execution and `--resume` to
+skip phases whose output artifacts already exist on disk.
+
+## CLI Surface
+
+| Command | Purpose |
+|---|---|
+| `plan <pipeline.json>` | Validate graph topology and print deterministic execution order |
+| `run <pipeline.json>` | Execute a simulation or source-backed run, then persist a SQLite `RunSnapshot` |
+| `inspect <run-id>` | Print human-readable run state from SQLite |
+| `report <run-id> [--pretty]` | Emit a machine-readable JSON report |
+| `hitl list` | List pending or resolved human-in-the-loop review items |
+| `hitl resolve <item-id> <approve|retry|reject>` | Persist a reviewer decision |
+| `watch` | Open the terminal UI for run status, gates, HITL, artifacts, and logs |
+
+The default run store is `verigate-runs.db`. The default artifact directory is
+`verigate-output/`.
+
+## Examples and Docs
+
+The root README gives the system-level thesis. The implementation docs explain what the
+engine is doing at each layer:
+
+| Read this | What it explains |
+|---|---|
+| [`docs/README.md`](docs/README.md) | Map of all implementation notes and ADRs |
+| [`docs/execution/cli.md`](docs/execution/cli.md) | How `verigate` plans, runs, persists, reports, handles HITL, and opens the watch UI |
+| [`docs/execution/sample-pipeline.md`](docs/execution/sample-pipeline.md) | What the minimal sample DAG demonstrates and why warning gates still matter |
+| [`docs/foundation/graph-model.md`](docs/foundation/graph-model.md) | How workflow nodes, dependency edges, lineage edges, artifacts, and gates form the canonical graph |
+| [`docs/foundation/discovery-artifacts.md`](docs/foundation/discovery-artifacts.md) | What deterministic discovery emits before agents start transforming code |
+| [`docs/execution/python-ast-extraction.md`](docs/execution/python-ast-extraction.md) | How Python source is converted into canonical inventories |
+| [`docs/execution/dependency-resolution.md`](docs/execution/dependency-resolution.md) | How Python packages are classified into auto-resolved, human-confirmed, and human-chosen Go mappings |
+| [`docs/execution/run-store.md`](docs/execution/run-store.md) | How run state, node results, gate results, artifact materializations, and HITL items are stored in SQLite |
+| [`docs/execution/failure-policy.md`](docs/execution/failure-policy.md) | How gate severity and status become proceed, review, skip, halt, or fail actions |
+| [`docs/registry/schema.md`](docs/registry/schema.md) | How bidirectional coverage tracks mapped, implemented, wired, verified, and excluded source entities |
+| [`docs/verification/gate-framework.md`](docs/verification/gate-framework.md) | How deterministic gates execute and report evidence |
+
+The example inputs are:
+
+- `examples/sample_pipeline.json`: minimal simulation pipeline.
+- `examples/flask_pipeline.json`: source-backed Python-to-Go fixture pipeline.
+- `examples/flask_mongo_pipeline.json`: cross-database migration pipeline configuration.
+- `examples/fixture_project/`: Python fixture used by discovery and execution tests.
 
 ## 1. Problem Statement
 

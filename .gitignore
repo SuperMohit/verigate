@@ -16,8 +16,7 @@ skills/
 # Ignore subdirectories inside examples (keep top-level files like *.json)
 examples/*/
 
-# Docs
-docs/*/*
+
 
 # IDE
 .vscode/

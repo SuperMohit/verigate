@@ -2,6 +2,7 @@
 
 pub mod agent;
 mod completeness;
+pub mod dependency_resolver;
 pub mod phase_agents;
 pub mod pipeline_config;
 mod discovery;
@@ -21,12 +22,16 @@ mod scc;
 mod tiers;
 
 pub use phase_agents::{
+    DependencyAnalysisAgent, DependencyAnalysisEntry, DependencyAnalysisResponse,
     FieldMapping, GeneratedFile, GoVerificationResult, IntegrationAgent, IntegrationBundle,
     MappingAgent, MappingEntry, ModelMigrationEntry, ModuleBundle, ModuleTransformAgent, ParityGate,
     ParityMode, ParityReport, PatternMap, PhaseAgentError, PythonTestResult, RestructureAgent,
     SchemaMigrationSpec, SchemaTranslationAgent, SkeletonBundle, collect_go_test_output,
     collect_python_test_output, find_unimplemented_panics, run_bandit, run_errcheck, run_go_vet,
     run_gosec, run_mypy, run_staticcheck,
+};
+pub use dependency_resolver::{
+    classify, classify_dependencies, resolve_dependency, TierClassification,
 };
 pub use pipeline_config::PipelineConfig;
 pub use agent::{

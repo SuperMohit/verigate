@@ -988,6 +988,108 @@ fn write_files(
     Ok(written)
 }
 
+// ── Dependency Analysis Agent (Phase 1a) ─────────────────────────────────────
+
+use verigate_core::{
+    DependencyAnalysis, DependencyCategory, GoPackageOption,
+    HitlStatus,
+};
+
+/// Claude response schema: one analysis entry per Tier 2/3 package.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DependencyAnalysisResponse {
+    pub analyses: Vec<DependencyAnalysisEntry>,
+}
+
+/// Per-package analysis produced by the agent (matches [`DependencyAnalysis`]
+/// but kept flat for easy JSON deserialization from Claude).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DependencyAnalysisEntry {
+    pub python_package: String,
+    pub category: String,
+    pub usage_summary: String,
+    pub options: Vec<GoPackageOption>,
+    /// Pre-selected Go module for Tier 2; absent for Tier 3.
+    pub recommended_option: Option<String>,
+    /// Tier 3 only: architectural redesign explanation.
+    #[serde(default)]
+    pub consequences: String,
+}
+
+/// Phase-1a agent: analyses Tier 2/3 Python dependencies and recommends Go
+/// equivalents.  **Never decides** — the decision is always surfaced via HITL.
+///
+/// # Inputs
+/// - `python_dependencies_json` — the `python_dependencies.json` artifact from
+///   discovery (contains package names, import aliases, usage sites).
+/// - `cross_reference_index_json` — the `cross_reference_index.json` artifact
+///   (provides call-site context for deeper usage analysis).
+/// - `pending_packages` — slice of package names that are Tier 2 or Tier 3
+///   (Tier 1 has already been resolved and must NOT be sent to the agent).
+pub struct DependencyAnalysisAgent<R: SubprocessRunner> {
+    agent: ClaudeCodeAgent<R>,
+    config: AgentConfig,
+}
+
+impl<R: SubprocessRunner> DependencyAnalysisAgent<R> {
+    pub fn new(runner: R, config: AgentConfig) -> Self {
+        Self {
+            agent: ClaudeCodeAgent::with_runner(runner),
+            config,
+        }
+    }
+
+    /// Ask Claude to analyse every package in `pending_packages` and return
+    /// one [`DependencyAnalysis`] record per package.
+    pub fn run(
+        &self,
+        python_dependencies_json: &str,
+        cross_reference_index_json: &str,
+        pending_packages: &[String],
+    ) -> Result<Vec<DependencyAnalysis>, PhaseAgentError> {
+        let packages_list = pending_packages.join(", ");
+        let input = AgentInput::new()
+            .with("python_dependencies", python_dependencies_json)
+            .with("cross_reference_index", cross_reference_index_json)
+            .with("pending_packages", &packages_list);
+
+        let output = self.agent.invoke(&self.config, &input)?;
+        let response =
+            parse_json_response::<DependencyAnalysisResponse>(&output, "DependencyAnalysisResponse")?;
+
+        Ok(response
+            .analyses
+            .into_iter()
+            .map(|entry| DependencyAnalysis {
+                python_package: entry.python_package,
+                category: parse_dependency_category(&entry.category),
+                usage_summary: entry.usage_summary,
+                options: entry.options,
+                recommended_option: entry.recommended_option,
+                consequences: entry.consequences,
+                hitl_status: HitlStatus::Pending,
+            })
+            .collect())
+    }
+}
+
+fn parse_dependency_category(s: &str) -> DependencyCategory {
+    match s.to_ascii_uppercase().as_str() {
+        "HTTP_CLIENT" => DependencyCategory::HttpClient,
+        "ORM" => DependencyCategory::Orm,
+        "AUTH" => DependencyCategory::Auth,
+        "TASK_QUEUE" => DependencyCategory::TaskQueue,
+        "CACHING" => DependencyCategory::Caching,
+        "SERIALIZATION" => DependencyCategory::Serialization,
+        "VALIDATION" => DependencyCategory::Validation,
+        "MIGRATION" => DependencyCategory::Migration,
+        "CLI" => DependencyCategory::Cli,
+        "TESTING" => DependencyCategory::Testing,
+        "OBSERVABILITY" => DependencyCategory::Observability,
+        _ => DependencyCategory::Unknown,
+    }
+}
+
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]

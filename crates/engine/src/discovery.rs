@@ -11,7 +11,8 @@ use verigate_core::{
     DatabaseTransactionBoundaryRecord, DiscoveryArtifactMetadata, EndpointInventoryArtifact,
     EndpointInventoryRecord, ErrorPathInventoryArtifact, ErrorPathInventoryRecord, ErrorPathKind,
     FileInventoryArtifact, FileInventoryRecord, FunctionInventoryArtifact,
-    FunctionInventoryRecord, HardcodedSecretRecord, OmissionCategory, OrmFramework, QuerySiteKind,
+    FunctionInventoryRecord, HardcodedSecretRecord, OmissionCategory, OrmFramework,
+    PythonDependencyArtifact, PythonDependencyRecord, PythonImportRecord, QuerySiteKind,
     RegistryEntity, RegistryEntityId, RegistryEntityKind, RegistryPhase, RegistrySeedArtifact,
     RegistrySeedRecord, RegistryStatus, SecurityInventoryArtifact, SideEffectInventoryArtifact,
     SourceSpan, TraceLevel, TransactionBoundaryKind,
@@ -1642,6 +1643,263 @@ fn sql_target_from_raw(sql_text: &str) -> Option<String> {
         }
     }
     None
+}
+
+// ── Python dependency extractor ───────────────────────────────────────────────
+
+/// Errors from Python dependency extraction.
+#[derive(Debug)]
+pub enum PythonDependencyExtractionError {
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for PythonDependencyExtractionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "python dependency extraction failed: {}", e),
+        }
+    }
+}
+
+impl std::error::Error for PythonDependencyExtractionError {}
+
+impl From<std::io::Error> for PythonDependencyExtractionError {
+    fn from(value: std::io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+impl From<PythonFileEnumerationError> for PythonDependencyExtractionError {
+    fn from(value: PythonFileEnumerationError) -> Self {
+        Self::Io(std::io::Error::other(value.to_string()))
+    }
+}
+
+/// Inputs for Python dependency extraction.
+#[derive(Debug, Clone)]
+pub struct PythonDependencyExtractionInput {
+    pub root_dir: PathBuf,
+    pub extractor_version: String,
+    pub input_hash: String,
+}
+
+/// Extracts `python_dependencies.json` by:
+///
+/// 1. Parsing `requirements.txt` / `pyproject.toml` for declared packages.
+/// 2. Scanning all `.py` files for `import` / `from X import Y` statements.
+/// 3. Correlating declaration → import aliases → usage sites.
+#[derive(Debug, Default)]
+pub struct PythonDependencyExtractor;
+
+impl PythonDependencyExtractor {
+    pub fn extract(
+        input: &PythonDependencyExtractionInput,
+    ) -> Result<PythonDependencyArtifact, PythonDependencyExtractionError> {
+        let metadata = DiscoveryArtifactMetadata::new(
+            input.extractor_version.clone(),
+            input.input_hash.clone(),
+        );
+
+        // Step 1: collect declared packages from requirements files.
+        let declared = collect_declared_packages(&input.root_dir);
+
+        // Step 2: collect import records from all .py files.
+        let mut import_records: Vec<PythonImportRecord> = Vec::new();
+        let mut py_paths = Vec::new();
+        collect_python_files(&input.root_dir, &mut py_paths)?;
+        py_paths.sort();
+        for path in &py_paths {
+            let relative = path
+                .strip_prefix(&input.root_dir)
+                .map(|p| normalize_relative_path(p))
+                .unwrap_or_else(|_| path.display().to_string());
+            if let Ok(source) = fs::read_to_string(path) {
+                collect_import_records(&source, &relative, &mut import_records);
+            }
+        }
+
+        // Step 3: correlate packages with imports.
+        let dependencies = build_dependency_records(&declared, &import_records);
+
+        Ok(PythonDependencyArtifact { metadata, dependencies }.normalized())
+    }
+}
+
+/// Parse `requirements.txt` and `pyproject.toml` (basic TOML scanning) to
+/// extract `(normalised_name, optional_version)` pairs.
+fn collect_declared_packages(root: &Path) -> Vec<(String, Option<String>)> {
+    let mut out = Vec::new();
+
+    // requirements.txt
+    let req_path = root.join("requirements.txt");
+    if let Ok(content) = fs::read_to_string(&req_path) {
+        for line in content.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with('-') {
+                continue;
+            }
+            // strip extras: e.g. "Flask[async]>=2.0" → "Flask", "2.0"
+            let (name_part, version_part) = split_requirement(line);
+            out.push((normalise_package_name(&name_part), version_part));
+        }
+    }
+
+    // pyproject.toml — naive line scan for `"package..."` in [project.dependencies]
+    let pp_path = root.join("pyproject.toml");
+    if let Ok(content) = fs::read_to_string(&pp_path) {
+        let mut in_deps = false;
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed == "[project.dependencies]"
+                || trimmed == "[tool.poetry.dependencies]"
+            {
+                in_deps = true;
+                continue;
+            }
+            if trimmed.starts_with('[') {
+                in_deps = false;
+                continue;
+            }
+            if in_deps {
+                // poetry style: flask = ">=2.0"
+                if let Some((k, _)) = trimmed.split_once('=') {
+                    let k = k.trim().trim_matches('"');
+                    if !k.is_empty() && !k.starts_with('#') {
+                        out.push((normalise_package_name(k), None));
+                    }
+                }
+            }
+            // PEP 621 inline array element: "flask>=2.0",
+            if trimmed.starts_with('"') || trimmed.starts_with('\'') {
+                let inner = trimmed.trim_matches(|c: char| c == '"' || c == '\'' || c == ',');
+                if !inner.is_empty() {
+                    let (name_part, version_part) = split_requirement(inner);
+                    out.push((normalise_package_name(&name_part), version_part));
+                }
+            }
+        }
+    }
+
+    // Deduplicate by name, keeping first version found.
+    let mut seen = std::collections::BTreeSet::new();
+    out.retain(|(name, _)| seen.insert(name.clone()));
+    out
+}
+
+/// Split a PEP 508 requirement string (e.g. `Flask>=2.0.3`) into
+/// `("flask", Some(">=2.0.3"))`.
+fn split_requirement(s: &str) -> (String, Option<String>) {
+    let separators = ['>', '<', '=', '!', '~', '^', ' ', '[', ';'];
+    if let Some(idx) = s.find(separators) {
+        (s[..idx].to_owned(), Some(s[idx..].trim().to_owned()))
+    } else {
+        (s.to_owned(), None)
+    }
+}
+
+/// PEP 503 canonical package name: lowercase + hyphens-to-underscores.
+fn normalise_package_name(name: &str) -> String {
+    name.to_lowercase().replace('-', "_")
+}
+
+/// Scan a single Python file's source for `import` and `from X import Y`
+/// statements and push results into `out`.
+fn collect_import_records(source: &str, file_path: &str, out: &mut Vec<PythonImportRecord>) {
+    for (i, line) in source.lines().enumerate() {
+        let trimmed = line.trim();
+        let lineno = (i + 1) as u32;
+
+        if let Some(rest) = trimmed.strip_prefix("import ") {
+            // "import a, b as c, d"
+            for segment in rest.split(',') {
+                let segment = segment.trim();
+                if segment.is_empty() {
+                    continue;
+                }
+                let (module, alias) = if let Some((m, a)) = segment.split_once(" as ") {
+                    (m.trim().to_owned(), Some(a.trim().to_owned()))
+                } else {
+                    (segment.to_owned(), None)
+                };
+                let top_level = top_level_module(&module);
+                out.push(PythonImportRecord {
+                    module: top_level,
+                    alias,
+                    items: vec![],
+                    file_path: file_path.to_owned(),
+                    line: lineno,
+                });
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("from ") {
+            // "from X import a, b as c"
+            if let Some((module_part, items_part)) = rest.split_once(" import ") {
+                let module_part = module_part.trim();
+                // Skip relative imports (from . import …)
+                if module_part.starts_with('.') {
+                    continue;
+                }
+                let top_level = top_level_module(module_part);
+                let items: Vec<String> = items_part
+                    .split(',')
+                    .map(|item| {
+                        // strip "as alias" part from each item
+                        let item = item.trim();
+                        if let Some((name, _)) = item.split_once(" as ") {
+                            name.trim().to_owned()
+                        } else {
+                            item.to_owned()
+                        }
+                    })
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                out.push(PythonImportRecord {
+                    module: top_level,
+                    alias: None,
+                    items,
+                    file_path: file_path.to_owned(),
+                    line: lineno,
+                });
+            }
+        }
+    }
+}
+
+fn top_level_module(module: &str) -> String {
+    module.split('.').next().unwrap_or(module).to_owned()
+}
+
+/// Correlate declared packages with the collected import records to produce
+/// `PythonDependencyRecord` list.
+fn build_dependency_records(
+    declared: &[(String, Option<String>)],
+    imports: &[PythonImportRecord],
+) -> Vec<PythonDependencyRecord> {
+    // Single pass over imports: group aliases and usage sites by normalised package name.
+    let mut aliases_by_pkg: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    let mut sites_by_pkg: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    for r in imports {
+        let norm = normalise_package_name(&r.module);
+        aliases_by_pkg.entry(norm.clone()).or_default().insert(r.module.clone());
+        sites_by_pkg.entry(norm).or_default().extend(r.items.iter().cloned());
+    }
+
+    declared
+        .iter()
+        .map(|(pkg_name, version)| PythonDependencyRecord {
+            package_name: pkg_name.clone(),
+            import_aliases: aliases_by_pkg
+                .get(pkg_name)
+                .map(|s| s.iter().cloned().collect())
+                .unwrap_or_default(),
+            usage_sites: sites_by_pkg
+                .get(pkg_name)
+                .map(|s| s.iter().cloned().collect())
+                .unwrap_or_default(),
+            version: version.clone(),
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -2,6 +2,23 @@
 
 This folder holds implementation-oriented notes for the system as it is being built.
 
+## How to Read These Docs
+
+- Start with `execution/cli.md` when you want to run VeriGate locally. It explains
+  simulation mode, source-backed execution, run persistence, HITL commands, and
+  the terminal UI.
+- Read `execution/sample-pipeline.md` before editing example pipeline JSON. It
+  explains what the minimal DAG demonstrates and how warnings surface in reports.
+- Read `foundation/workspace.md`, `foundation/core-models.md`, and
+  `foundation/graph-model.md` before changing shared graph or run-state types.
+- Read `execution/python-file-enumeration.md`,
+  `execution/python-ast-extraction.md`, and `execution/cross-reference-index.md`
+  before changing source discovery.
+- Read `execution/failure-policy.md`, `verification/gate-framework.md`, and the
+  verification docs before changing gate behavior.
+- Read the ADRs before changing storage choices, artifact contracts, HITL
+  persistence, agent task files, or terminal UI behavior.
+
 ## Architecture Decision Records
 
 ADRs capture *why* the first implementation choices were made.  Read these before changing a foundational constraint.
@@ -37,13 +54,14 @@ ADRs capture *why* the first implementation choices were made.  Read these befor
 - `execution/python-file-enumeration.md` for deterministic Python source file discovery
 - `execution/python-ast-extraction.md` for tree-sitter based Python artifact extraction
 - `execution/cross-reference-index.md` for canonical entity-to-source location indexing
-- `execution/cli.md` for the plan/run/inspect/report CLI commands and JSON report schema
+- `execution/cli.md` for the plan/run/inspect/report/HITL/watch CLI commands, simulation and source-backed execution modes, JSON report schema, and toolchain note
 - `execution/sample-pipeline.md` for the minimal sample pipeline and what it demonstrates
 - `execution/fixture-project.md` for the real-world Python fixture used in discovery acceptance tests
 - `execution/failure-policy.md` for the deterministic gate-result-to-action mapping table and action vocabulary
 - `execution/hitl-review.md` for the HITL review queue, review reasons, decisions, and audit trail model
 - `execution/cross-db-migration.md` for cross-database migration support (`schema_translation` phase, `TargetConfig`, `SchemaTranslationAgent`, and cross-DB parity mode)
 - `execution/security-audit.md` for the `SecurityAudit` pipeline phase, static analysis tool runners (gosec/staticcheck/errcheck/bandit/mypy), security gates, agent role, HITL flow, and severity disposition table
+- `execution/dependency-resolution.md` for the dependency-resolution layer — `python_dependencies.json`, three-tier Python→Go package mapping, `DependencyAnalysisAgent` analysis-only role, HITL flow, `dependency_resolution.json` schema, current wiring status, and known hard cases table
 
 ## Analysis
 

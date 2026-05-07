@@ -37,6 +37,7 @@ pub enum DiscoveryArtifactKind {
     DatabaseInventory,
     DiscoveryManifest,
     SecurityInventory,
+    PythonDependencies,
 }
 
 impl DiscoveryArtifactKind {
@@ -55,6 +56,7 @@ impl DiscoveryArtifactKind {
             Self::DatabaseInventory => "database_inventory.json",
             Self::DiscoveryManifest => "discovery_manifest.json",
             Self::SecurityInventory => "security_inventory.json",
+            Self::PythonDependencies => "python_dependencies.json",
         }
     }
 }
@@ -206,6 +208,40 @@ pub struct SideEffectInventoryRecord {
     pub owning_function_id: Option<String>,
     pub target_name: Option<String>,
     pub span: SourceSpan,
+}
+
+// ── Python import records (for dependency resolution) ─────────────────────────
+
+/// A single import statement extracted from a Python source file.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PythonImportRecord {
+    /// Top-level module name (e.g. `sqlalchemy`, `flask`).
+    pub module: String,
+    /// `import X as alias` — the alias, if present.
+    pub alias: Option<String>,
+    /// `from X import a, b, c` — the imported names.
+    pub items: Vec<String>,
+    pub file_path: String,
+    pub line: u32,
+}
+
+/// Artifact written to `python_dependencies.json` during discovery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PythonDependencyArtifact {
+    pub metadata: DiscoveryArtifactMetadata,
+    pub dependencies: Vec<PythonDependencyRecord>,
+}
+
+impl PythonDependencyArtifact {
+    pub fn normalized(mut self) -> Self {
+        for dep in &mut self.dependencies {
+            dep.import_aliases.sort();
+            dep.usage_sites.sort();
+        }
+        self.dependencies
+            .sort_by(|a, b| a.package_name.cmp(&b.package_name));
+        self
+    }
 }
 
 // ── Database inventory ────────────────────────────────────────────────────────
@@ -513,6 +549,121 @@ impl SecurityInventoryArtifact {
         self.unparameterized_sql_sites.sort();
         self
     }
+}
+
+// ── Dependency resolution types ───────────────────────────────────────────────
+
+/// A Python package found in requirements.txt / pyproject.toml, correlated with
+/// the actual import aliases and call-sites observed in source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PythonDependencyRecord {
+    /// Normalised package name as it appears in the requirements file (e.g. `sqlalchemy`).
+    pub package_name: String,
+    /// All import aliases seen in source (e.g. `["sqlalchemy", "sa", "db"]`).
+    pub import_aliases: Vec<String>,
+    /// Qualified call/attribute names from usage sites (e.g. `["session.query", "session.commit"]`).
+    pub usage_sites: Vec<String>,
+    /// Pinned version from requirements.txt / pyproject.toml, if present.
+    pub version: Option<String>,
+}
+
+/// Classification of a Python dependency with respect to how it must be resolved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DependencyTier {
+    /// Tier 1 — direct stdlib equivalent; resolved automatically from a static table.
+    AutoResolved,
+    /// Tier 2 — multiple viable Go options; agent picks a default for human to confirm.
+    HumanConfirmed {
+        /// Whether the pre-selected `recommended_option` was accepted as-is.
+        recommended: bool,
+    },
+    /// Tier 3 — architectural redesign required; human must actively choose.
+    HumanChosen,
+}
+
+/// A fully-resolved mapping for a single Python package.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedDependency {
+    pub python_package: String,
+    /// Go module path (e.g. `github.com/go-gorm/gorm`).
+    pub go_module: String,
+    /// Import path used inside Go source (e.g. `gorm.io/gorm`).
+    pub go_import_path: String,
+    pub tier: DependencyTier,
+    pub rationale: String,
+    /// ID of the HITL review item that produced this decision, if any.
+    pub hitl_item_id: Option<String>,
+}
+
+/// Broad functional category for a Python dependency.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DependencyCategory {
+    HttpClient,
+    Orm,
+    Auth,
+    TaskQueue,
+    Caching,
+    Serialization,
+    Validation,
+    Migration,
+    Cli,
+    Testing,
+    Observability,
+    Unknown,
+}
+
+/// A single viable Go package option produced by the analysis agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoPackageOption {
+    /// Go module path (e.g. `github.com/go-gorm/gorm`).
+    pub go_module: String,
+    /// Import path used inside Go source.
+    pub import_path: String,
+    pub description: String,
+    /// Pro/con summary for this option.
+    pub tradeoffs: String,
+    /// Whether this option has the closest semantic parity with the Python package.
+    pub closest_semantics: bool,
+}
+
+/// An analysis record produced by the `DependencyAnalysisAgent` for a Tier 2/3 package.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DependencyAnalysis {
+    pub python_package: String,
+    pub category: DependencyCategory,
+    /// One-paragraph summary of how the package is actually used in the source.
+    pub usage_summary: String,
+    /// Viable Go replacements enumerated by the agent.
+    pub options: Vec<GoPackageOption>,
+    /// Pre-selected recommendation for Tier 2 items; `None` for Tier 3.
+    pub recommended_option: Option<String>,
+    /// For Tier 3: explanation of what an architectural redesign entails.
+    pub consequences: String,
+    /// Current HITL resolution status.
+    pub hitl_status: HitlStatus,
+}
+
+/// Coarse HITL lifecycle state for a dependency analysis item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum HitlStatus {
+    /// Awaiting human review.
+    Pending,
+    /// Human has recorded a decision.
+    Resolved,
+}
+
+/// Output artifact of the `DEPENDENCY_RESOLUTION` phase.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DependencyResolutionArtifact {
+    /// Tier 1 packages resolved automatically — no human action required.
+    pub auto_resolved: Vec<ResolvedDependency>,
+    /// Tier 2/3 packages awaiting or under human review.
+    pub pending_human_review: Vec<DependencyAnalysis>,
+    /// All packages (Tier 1 + confirmed Tier 2/3) with a final Go mapping.
+    pub resolved: Vec<ResolvedDependency>,
 }
 
 // ── Static analysis types ─────────────────────────────────────────────────────

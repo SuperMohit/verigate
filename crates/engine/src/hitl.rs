@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use verigate_core::{GateId, NodeId, OmissionCategory, RegistryEntityId, TraceLevel};
+use verigate_core::{DependencyAnalysis, GateId, NodeId, OmissionCategory, RegistryEntityId, TraceLevel};
 
 use crate::ExecutionAction;
 
@@ -41,6 +41,16 @@ pub enum ReviewReason {
     ExclusionRequest {
         entity_id: RegistryEntityId,
         proposed_justification: String,
+    },
+    /// A Python dependency (Tier 2 or Tier 3) needs a Go equivalent chosen
+    /// before the mapping phase can proceed.
+    ///
+    /// - Tier 2: `analysis.recommended_option` is pre-filled; human can
+    ///   accept with one keystroke.
+    /// - Tier 3: `analysis.recommended_option` is `None`; human must read the
+    ///   analysis and actively pick.
+    DependencyDecision {
+        analysis: Box<DependencyAnalysis>,
     },
 }
 
